@@ -79,7 +79,7 @@ function drawCenters(predictions) {
 
     // Draw directly in video pixel coordinates; canvas is matched to video
     const radius =
-      (Math.max(videoWidth, videoHeight) * 0.005 + 2) * dpr * 0.5;
+      (Math.max(videoWidth, videoHeight) * 0.005 + 2) * dpr * 1.0;
 
     ctx.beginPath();
     ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
