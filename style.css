@@ -32,7 +32,7 @@ body {
   max-width: 800px;
   aspect-ratio: 4 / 3;
   margin-top: 4px;
-  overflow: hidden;
+  overflow: visible;
   border-radius: 14px;
   background: #000;
 }

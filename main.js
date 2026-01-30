@@ -57,50 +57,56 @@ async function loadModel() {
 function drawCenters(predictions) {
   ctx.clearRect(0, 0, overlay.width, overlay.height);
 
-  const rect = video.getBoundingClientRect();
   const videoWidth = video.videoWidth;
   const videoHeight = video.videoHeight;
 
   if (!videoWidth || !videoHeight) return;
 
+  const dpr = window.devicePixelRatio || 1;
+  const displayWidth = overlay.width / dpr;
+  const displayHeight = overlay.height / dpr;
+
   const videoAspect = videoWidth / videoHeight;
-  const displayAspect = rect.width / rect.height;
+  const displayAspect = displayWidth / displayHeight;
 
   let scale, offsetX, offsetY;
 
   if (displayAspect > videoAspect) {
     // video fills height, crop width
-    scale = rect.height / videoHeight;
+    scale = displayHeight / videoHeight;
     const scaledWidth = videoWidth * scale;
-    offsetX = (rect.width - scaledWidth) / 2;
+    offsetX = (displayWidth - scaledWidth) / 2;
     offsetY = 0;
   } else {
     // video fills width, crop height
-    scale = rect.width / videoWidth;
+    scale = displayWidth / videoWidth;
     offsetX = 0;
     const scaledHeight = videoHeight * scale;
-    offsetY = (rect.height - scaledHeight) / 2;
+    offsetY = (displayHeight - scaledHeight) / 2;
   }
 
   predictions.forEach((p) => {
     if (p.class !== "person") return;
 
     const [x, y, width, height] = p.bbox;
+
+    // Approximate human center of mass slightly below geometric center
     const centerX = x + width / 2;
-    const centerY = y + height / 2;
+    const centerY = y + height * 0.56;
 
     const displayX = offsetX + centerX * scale;
     const displayY = offsetY + centerY * scale;
 
-    const radius = Math.max(rect.width, rect.height) * 0.005 + 2;
+    const baseSize = Math.min(displayWidth, displayHeight);
+    const radius = baseSize * 0.006; // smaller, tighter dot
 
     ctx.beginPath();
     ctx.arc(displayX, displayY, radius, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(0, 220, 80, 0.85)";
+    ctx.fillStyle = "rgba(0, 220, 80, 0.9)";
     ctx.fill();
 
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = "rgba(0, 255, 120, 0.9)";
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "rgba(0, 255, 120, 0.95)";
     ctx.stroke();
   });
 }
