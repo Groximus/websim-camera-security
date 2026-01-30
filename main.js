@@ -1,156 +1,133 @@
-import * as tf from "@tensorflow/tfjs-core";
-import "@tensorflow/tfjs-backend-webgl";
-import "@tensorflow/tfjs-converter";
+import * as tf from "@tensorflow/tfjs";
 import * as cocoSsd from "@tensorflow-models/coco-ssd";
 
-const videoEl = document.getElementById("video");
-const canvasEl = document.getElementById("overlay");
-const statusEl = document.getElementById("status-indicator");
-const ctx = canvasEl.getContext("2d", { willReadFrequently: false });
+const video = document.getElementById("video");
+const overlay = document.getElementById("overlay");
+const ctx = overlay.getContext("2d", { willReadFrequently: false });
 
 let model = null;
+let stream = null;
 let running = false;
-let lastDetectTime = 0;
-const DETECT_INTERVAL_MS = 180; // balance performance / responsiveness
 
-async function initCamera() {
-  const constraints = {
-    audio: false,
-    video: {
-      facingMode: "environment",
-      width: { ideal: 1280 },
-      height: { ideal: 720 }
-    }
-  };
+async function setupCamera() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    console.error("Camera not supported");
+    return;
+  }
 
-  const stream = await navigator.mediaDevices.getUserMedia(constraints);
-  videoEl.srcObject = stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: "environment",
+        width: { ideal: 1280 },
+        height: { ideal: 720 }
+      },
+      audio: false
+    });
 
-  return new Promise((resolve) => {
-    videoEl.onloadedmetadata = () => {
-      resizeCanvas();
-      resolve();
-    };
-  });
+    video.srcObject = stream;
+
+    return new Promise((resolve) => {
+      video.onloadedmetadata = () => {
+        resizeCanvas();
+        resolve();
+      };
+    });
+  } catch (err) {
+    console.error("Error accessing camera:", err);
+  }
 }
 
 function resizeCanvas() {
-  const rect = canvasEl.getBoundingClientRect();
-  canvasEl.width = rect.width * window.devicePixelRatio;
-  canvasEl.height = rect.height * window.devicePixelRatio;
+  const rect = video.getBoundingClientRect();
+  overlay.width = rect.width * window.devicePixelRatio;
+  overlay.height = rect.height * window.devicePixelRatio;
+
   ctx.setTransform(window.devicePixelRatio, 0, 0, window.devicePixelRatio, 0, 0);
 }
 
-async function initModel() {
-  await tf.setBackend("webgl");
-  await tf.ready();
+window.addEventListener("resize", () => {
+  resizeCanvas();
+});
+
+async function loadModel() {
   model = await cocoSsd.load({ base: "lite_mobilenet_v2" });
-  statusEl.classList.add("ready");
 }
 
-function drawFrame(detections) {
-  const { videoWidth: vw, videoHeight: vh } = videoEl;
-  if (!vw || !vh) return;
+function drawCenters(predictions) {
+  ctx.clearRect(0, 0, overlay.width, overlay.height);
 
-  const canvasRect = canvasEl.getBoundingClientRect();
-  const canvasWidth = canvasRect.width;
-  const canvasHeight = canvasRect.height;
+  const rect = video.getBoundingClientRect();
+  const videoWidth = video.videoWidth;
+  const videoHeight = video.videoHeight;
 
-  // Clear
-  ctx.clearRect(0, 0, canvasWidth, canvasHeight);
+  if (!videoWidth || !videoHeight) return;
 
-  // Draw mirrored video into canvas
-  ctx.save();
-  ctx.translate(canvasWidth, 0);
-  ctx.scale(-1, 1);
-  const videoAspect = vw / vh;
-  const canvasAspect = canvasWidth / canvasHeight;
-  let drawWidth, drawHeight, offsetX, offsetY;
+  const videoAspect = videoWidth / videoHeight;
+  const displayAspect = rect.width / rect.height;
 
-  if (videoAspect > canvasAspect) {
-    // video wider than canvas
-    drawHeight = canvasHeight;
-    drawWidth = videoAspect * drawHeight;
-    offsetX = (drawWidth - canvasWidth) / 2;
+  let scale, offsetX, offsetY;
+
+  if (displayAspect > videoAspect) {
+    // video fills height, crop width
+    scale = rect.height / videoHeight;
+    const scaledWidth = videoWidth * scale;
+    offsetX = (rect.width - scaledWidth) / 2;
     offsetY = 0;
   } else {
-    // video taller than canvas
-    drawWidth = canvasWidth;
-    drawHeight = drawWidth / videoAspect;
+    // video fills width, crop height
+    scale = rect.width / videoWidth;
     offsetX = 0;
-    offsetY = (drawHeight - canvasHeight) / 2;
+    const scaledHeight = videoHeight * scale;
+    offsetY = (rect.height - scaledHeight) / 2;
   }
 
-  ctx.drawImage(videoEl, -offsetX, -offsetY, drawWidth, drawHeight);
-  ctx.restore();
+  predictions.forEach((p) => {
+    if (p.class !== "person") return;
 
-  // If no detections, done
-  if (!detections || detections.length === 0) return;
+    const [x, y, width, height] = p.bbox;
+    const centerX = x + width / 2;
+    const centerY = y + height / 2;
 
-  // Filter to persons only
-  const persons = detections.filter((d) => d.class === "person");
-  if (persons.length === 0) return;
+    const displayX = offsetX + centerX * scale;
+    const displayY = offsetY + centerY * scale;
 
-  // Coordinate mapping from video space to canvas space (considering fit & mirror)
-  const scaleX = drawWidth / vw;
-  const scaleY = drawHeight / vh;
+    const radius = Math.max(rect.width, rect.height) * 0.01 + 4;
 
-  ctx.save();
-  ctx.translate(canvasWidth, 0);
-  ctx.scale(-1, 1);
-
-  persons.forEach((p) => {
-    const [x, y, w, h] = p.bbox;
-    const cxVideo = x + w / 2;
-    const cyVideo = y + h / 2;
-
-    // Map to drawn video coordinates
-    const cx = cxVideo * scaleX - offsetX;
-    const cy = cyVideo * scaleY - offsetY;
-
-    // Draw dot
-    const radius = Math.max(4, Math.min(canvasWidth, canvasHeight) * 0.01);
     ctx.beginPath();
-    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(0, 255, 120, 0.9)";
-    ctx.shadowColor = "rgba(0, 255, 120, 0.9)";
-    ctx.shadowBlur = 10;
+    ctx.arc(displayX, displayY, radius, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(0, 220, 80, 0.85)";
     ctx.fill();
+
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "rgba(0, 255, 120, 0.9)";
+    ctx.stroke();
   });
-
-  ctx.restore();
 }
 
-async function detectLoop(timestamp) {
-  if (!running) return;
-
-  // Animation frame
-  const detectionsPromise =
-    model &&
-    (timestamp - lastDetectTime > DETECT_INTERVAL_MS
-      ? model.detect(videoEl).catch(() => [])
-      : null);
-
-  let detections = [];
-  if (detectionsPromise) {
-    lastDetectTime = timestamp;
-    detections = await detectionsPromise;
+async function detectFrame() {
+  if (!running || !model || video.readyState < 2) {
+    requestAnimationFrame(detectFrame);
+    return;
   }
 
-  drawFrame(detections);
-  requestAnimationFrame(detectLoop);
-}
-
-async function start() {
   try {
-    await initCamera();
-    await initModel();
-    running = true;
-    requestAnimationFrame(detectLoop);
+    const predictions = await model.detect(video, 6);
+    drawCenters(predictions);
   } catch (err) {
-    console.error(err);
+    console.error("Detection error:", err);
   }
+
+  requestAnimationFrame(detectFrame);
 }
 
-window.addEventListener("resize", resizeCanvas);
-start();
+async function main() {
+  await setupCamera();
+  await tf.ready();
+  await loadModel();
+
+  running = true;
+  detectFrame();
+}
+
+main().catch((e) => console.error(e));
