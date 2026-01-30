@@ -39,11 +39,17 @@ async function setupCamera() {
 }
 
 function resizeCanvas() {
-  const rect = video.getBoundingClientRect();
-  overlay.width = rect.width * window.devicePixelRatio;
-  overlay.height = rect.height * window.devicePixelRatio;
+  const dpr = window.devicePixelRatio || 1;
 
-  ctx.setTransform(window.devicePixelRatio, 0, 0, window.devicePixelRatio, 0, 0);
+  // Only resize once the video metadata (dimensions) are available
+  if (!video.videoWidth || !video.videoHeight) return;
+
+  // Match the canvas internal resolution to the video's intrinsic resolution
+  overlay.width = video.videoWidth * dpr;
+  overlay.height = video.videoHeight * dpr;
+
+  // Set transform so drawing uses video pixel coordinates
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 
 window.addEventListener("resize", () => {
@@ -63,50 +69,25 @@ function drawCenters(predictions) {
   if (!videoWidth || !videoHeight) return;
 
   const dpr = window.devicePixelRatio || 1;
-  const displayWidth = overlay.width / dpr;
-  const displayHeight = overlay.height / dpr;
-
-  const videoAspect = videoWidth / videoHeight;
-  const displayAspect = displayWidth / displayHeight;
-
-  let scale, offsetX, offsetY;
-
-  if (displayAspect > videoAspect) {
-    // video fills height, crop width
-    scale = displayHeight / videoHeight;
-    const scaledWidth = videoWidth * scale;
-    offsetX = (displayWidth - scaledWidth) / 2;
-    offsetY = 0;
-  } else {
-    // video fills width, crop height
-    scale = displayWidth / videoWidth;
-    offsetX = 0;
-    const scaledHeight = videoHeight * scale;
-    offsetY = (displayHeight - scaledHeight) / 2;
-  }
 
   predictions.forEach((p) => {
     if (p.class !== "person") return;
 
     const [x, y, width, height] = p.bbox;
-
-    // Approximate human center of mass slightly below geometric center
     const centerX = x + width / 2;
-    const centerY = y + height * 0.56;
+    const centerY = y + height / 2;
 
-    const displayX = offsetX + centerX * scale;
-    const displayY = offsetY + centerY * scale;
-
-    const baseSize = Math.min(displayWidth, displayHeight);
-    const radius = baseSize * 0.006; // smaller, tighter dot
+    // Draw directly in video pixel coordinates; canvas is matched to video
+    const radius =
+      (Math.max(videoWidth, videoHeight) * 0.005 + 2) * dpr * 0.5;
 
     ctx.beginPath();
-    ctx.arc(displayX, displayY, radius, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(0, 220, 80, 0.9)";
+    ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(0, 220, 80, 0.85)";
     ctx.fill();
 
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = "rgba(0, 255, 120, 0.95)";
+    ctx.lineWidth = 2 * dpr;
+    ctx.strokeStyle = "rgba(0, 255, 120, 0.9)";
     ctx.stroke();
   });
 }
