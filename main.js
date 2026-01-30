@@ -70,9 +70,10 @@ function drawCenters(predictions) {
 
   const dpr = window.devicePixelRatio || 1;
 
-  predictions.forEach((p) => {
-    if (p.class !== "person") return;
+  const personPredictions = predictions.filter((p) => p.class === "person");
 
+  personPredictions.forEach((p, index) => {
+    const id = index + 1;
     const [x, y, width, height] = p.bbox;
     const centerX = x + width / 2;
     const centerY = y + height / 2;
@@ -81,6 +82,7 @@ function drawCenters(predictions) {
     const radius =
       (Math.max(videoWidth, videoHeight) * 0.0025 + 1) * dpr * 0.7;
 
+    // Dot
     ctx.beginPath();
     ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
     ctx.fillStyle = "rgba(0, 220, 80, 0.85)";
@@ -89,6 +91,24 @@ function drawCenters(predictions) {
     ctx.lineWidth = 2 * dpr;
     ctx.strokeStyle = "rgba(0, 255, 120, 0.9)";
     ctx.stroke();
+
+    // ID label
+    const label = `ID: ${id}`;
+    ctx.font = `${12 * dpr}px system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+
+    const labelX = centerX + radius * 1.4;
+    const labelY = centerY;
+
+    // Outline for readability
+    ctx.lineWidth = 3 * dpr;
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.8)";
+    ctx.strokeText(label, labelX, labelY);
+
+    // Text fill
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(label, labelX, labelY);
   });
 }
 
