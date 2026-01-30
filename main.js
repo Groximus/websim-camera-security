@@ -92,7 +92,7 @@ function drawCenters(predictions) {
     const displayX = offsetX + centerX * scale;
     const displayY = offsetY + centerY * scale;
 
-    const radius = Math.max(rect.width, rect.height) * 0.01 + 4;
+    const radius = Math.max(rect.width, rect.height) * 0.005 + 2;
 
     ctx.beginPath();
     ctx.arc(displayX, displayY, radius, 0, Math.PI * 2);
