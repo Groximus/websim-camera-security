@@ -91,11 +91,23 @@ function getCanvasCoordinates(evt) {
   const clientY =
     evt.touches && evt.touches.length ? evt.touches[0].clientY : evt.clientY;
 
-  const xNorm = (clientX - rect.left) / rect.width;
-  const yNorm = (clientY - rect.top) / rect.height;
+  const xInElement = clientX - rect.left;
+  const yInElement = clientY - rect.top;
 
-  const x = xNorm * video.videoWidth;
-  const y = yNorm * video.videoHeight;
+  const videoWidth = video.videoWidth;
+  const videoHeight = video.videoHeight;
+  if (!videoWidth || !videoHeight) return null;
+
+  // Match CSS object-fit: cover mapping
+  const scale = Math.max(rect.width / videoWidth, rect.height / videoHeight);
+  const displayedWidth = videoWidth * scale;
+  const displayedHeight = videoHeight * scale;
+  const offsetX = (rect.width - displayedWidth) / 2;
+  const offsetY = (rect.height - displayedHeight) / 2;
+
+  const x = (xInElement - offsetX) / scale;
+  const y = (yInElement - offsetY) / scale;
+
   return { x, y };
 }
 
