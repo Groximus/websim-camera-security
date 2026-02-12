@@ -9,14 +9,207 @@ let model = null;
 let stream = null;
 let running = false;
 
-// Person re-identification / tracking config
-const MAX_TRACK_AGE_MS = 4000; // how long to keep a track without seeing it again
-const APPEARANCE_SIM_THRESHOLD = 0.86; // how similar appearance must be to re-associate
-const IOU_THRESHOLD = 0.05; // minimum bbox overlap to consider for matching
+// Person re-identification system
+class PersonReIdentification {
+  constructor() {
+    this.knownPersons = new Map(); // Map<id, {embedding, lastSeen, activeFrames}>
+    this.nextId = 1;
+    this.similarityThreshold = 0.65; // Cosine similarity threshold for matching
+    this.inactivityThreshold = 90; // Frames before a person is considered "left"
+    this.frameCount = 0;
+    this.minDetectionConfidence = 0.6; // Higher confidence for whole person detection
+    this.minDetectionArea = 0.02; // Minimum 2% of frame area
+  }
 
-// Tracked persons store
-let trackedPersons = [];
-let nextPersonId = 1;
+  // Extract features from a person detection
+  async extractFeatures(videoElement, bbox) {
+    return tf.tidy(() => {
+      const [x, y, width, height] = bbox;
+      
+      // Create a canvas to extract the person region
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      
+      // Normalize dimensions
+      const videoWidth = videoElement.videoWidth;
+      const videoHeight = videoElement.videoHeight;
+      
+      // Set canvas size to a standard size for consistent feature extraction
+      const targetSize = 224;
+      canvas.width = targetSize;
+      canvas.height = targetSize;
+      
+      // Draw the person crop, scaled to target size
+      ctx.drawImage(
+        videoElement,
+        x, y, width, height,
+        0, 0, targetSize, targetSize
+      );
+      
+      // Convert to tensor
+      const tensor = tf.browser.fromPixels(canvas);
+      
+      // Normalize to [-1, 1] range (MobileNet preprocessing)
+      const normalized = tensor.toFloat()
+        .div(127.5)
+        .sub(1.0);
+      
+      // Add batch dimension
+      const batched = normalized.expandDims(0);
+      
+      // Get the base model from coco-ssd and extract features
+      // We'll use the pre-final layer for embeddings
+      const baseModel = model.model;
+      
+      // Get feature vector by running through the model up to a certain layer
+      // For MobileNetV2, we want features before the final classification
+      let features;
+      if (baseModel.layers && baseModel.layers.length > 0) {
+        // Find a good intermediate layer for features
+        const layerName = baseModel.layers[baseModel.layers.length - 2]?.name || 
+                         baseModel.layers[baseModel.layers.length - 3]?.name;
+        
+        if (layerName) {
+          const featureModel = tf.model({
+            inputs: baseModel.input,
+            outputs: baseModel.getLayer(layerName).output
+          });
+          features = featureModel.predict(batched);
+        } else {
+          // Fallback: use the full model prediction as features
+          features = baseModel.predict(batched);
+        }
+      } else {
+        // Ultimate fallback: use simple features from the image
+        features = batched;
+      }
+      
+      // Flatten and normalize the feature vector
+      const flattened = features.reshape([-1]);
+      const normalized_features = tf.div(
+        flattened,
+        tf.norm(flattened).add(1e-6)
+      );
+      
+      // Return as a regular array for storage
+      return normalized_features.arraySync();
+    });
+  }
+
+  // Calculate cosine similarity between two feature vectors
+  cosineSimilarity(vec1, vec2) {
+    if (vec1.length !== vec2.length) return 0;
+    
+    let dotProduct = 0;
+    let norm1 = 0;
+    let norm2 = 0;
+    
+    for (let i = 0; i < vec1.length; i++) {
+      dotProduct += vec1[i] * vec2[i];
+      norm1 += vec1[i] * vec1[i];
+      norm2 += vec2[i] * vec2[i];
+    }
+    
+    const denominator = Math.sqrt(norm1) * Math.sqrt(norm2);
+    if (denominator === 0) return 0;
+    
+    return dotProduct / denominator;
+  }
+
+  // Find matching person or create new ID
+  async identifyPerson(videoElement, detection) {
+    const { bbox, score } = detection;
+    const [x, y, width, height] = bbox;
+    
+    // Filter out low confidence or small detections (partial persons)
+    const videoArea = videoElement.videoWidth * videoElement.videoHeight;
+    const detectionArea = width * height;
+    const areaRatio = detectionArea / videoArea;
+    
+    if (score < this.minDetectionConfidence || areaRatio < this.minDetectionArea) {
+      return null; // Skip partial or low-confidence detections
+    }
+    
+    // Extract features for this detection
+    const features = await this.extractFeatures(videoElement, bbox);
+    
+    // Compare against all known persons
+    let bestMatch = null;
+    let bestSimilarity = 0;
+    
+    for (const [id, person] of this.knownPersons.entries()) {
+      const similarity = this.cosineSimilarity(features, person.embedding);
+      
+      if (similarity > bestSimilarity && similarity > this.similarityThreshold) {
+        bestSimilarity = similarity;
+        bestMatch = id;
+      }
+    }
+    
+    // Update frame count
+    this.frameCount++;
+    
+    if (bestMatch !== null) {
+      // Update existing person
+      const person = this.knownPersons.get(bestMatch);
+      
+      // Update embedding with exponential moving average for robustness
+      const alpha = 0.3; // Weight for new observation
+      for (let i = 0; i < features.length; i++) {
+        person.embedding[i] = alpha * features[i] + (1 - alpha) * person.embedding[i];
+      }
+      
+      person.lastSeen = this.frameCount;
+      person.activeFrames++;
+      person.currentBbox = bbox;
+      
+      return bestMatch;
+    } else {
+      // Create new person
+      const newId = this.nextId++;
+      this.knownPersons.set(newId, {
+        embedding: features,
+        lastSeen: this.frameCount,
+        activeFrames: 1,
+        currentBbox: bbox
+      });
+      
+      return newId;
+    }
+  }
+
+  // Clean up inactive persons
+  cleanupInactivePersons() {
+    for (const [id, person] of this.knownPersons.entries()) {
+      const framesInactive = this.frameCount - person.lastSeen;
+      
+      // Mark person as inactive but keep in memory for re-identification
+      if (framesInactive > this.inactivityThreshold) {
+        person.currentBbox = null; // Not currently visible
+      }
+    }
+  }
+
+  // Get currently active person IDs with their bboxes
+  getActivePersons() {
+    const active = [];
+    for (const [id, person] of this.knownPersons.entries()) {
+      if (person.currentBbox) {
+        active.push({ id, bbox: person.currentBbox });
+      }
+    }
+    return active;
+  }
+
+  // Reset all current bboxes at start of frame
+  resetCurrentFrame() {
+    for (const [id, person] of this.knownPersons.entries()) {
+      person.currentBbox = null;
+    }
+  }
+}
+
+const personReID = new PersonReIdentification();
 
 async function setupCamera() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -67,9 +260,10 @@ window.addEventListener("resize", () => {
 
 async function loadModel() {
   model = await cocoSsd.load({ base: "lite_mobilenet_v2" });
+  console.log("Model loaded successfully");
 }
 
-function drawCenters(tracked) {
+function drawCenters(activePersons) {
   ctx.clearRect(0, 0, overlay.width, overlay.height);
 
   const videoWidth = video.videoWidth;
@@ -79,8 +273,7 @@ function drawCenters(tracked) {
 
   const dpr = window.devicePixelRatio || 1;
 
-  tracked.forEach((track) => {
-    const { id, bbox } = track;
+  activePersons.forEach(({ id, bbox }) => {
     const [x, y, width, height] = bbox;
     const centerX = x + width / 2;
     const centerY = y + height / 2;
@@ -119,155 +312,6 @@ function drawCenters(tracked) {
   });
 }
 
-function cosineSimilarity(a, b) {
-  const len = Math.min(a.length, b.length);
-  let dot = 0;
-  let normA = 0;
-  let normB = 0;
-  for (let i = 0; i < len; i++) {
-    const va = a[i];
-    const vb = b[i];
-    dot += va * vb;
-    normA += va * va;
-    normB += vb * vb;
-  }
-  if (normA === 0 || normB === 0) return 0;
-  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
-}
-
-function iou(bboxA, bboxB) {
-  const [ax, ay, aw, ah] = bboxA;
-  const [bx, by, bw, bh] = bboxB;
-
-  const ax2 = ax + aw;
-  const ay2 = ay + ah;
-  const bx2 = bx + bw;
-  const by2 = by + bh;
-
-  const interX1 = Math.max(ax, bx);
-  const interY1 = Math.max(ay, by);
-  const interX2 = Math.min(ax2, bx2);
-  const interY2 = Math.min(ay2, by2);
-
-  const interW = Math.max(0, interX2 - interX1);
-  const interH = Math.max(0, interY2 - interY1);
-  const interArea = interW * interH;
-
-  const areaA = aw * ah;
-  const areaB = bw * bh;
-  const union = areaA + areaB - interArea;
-  if (union <= 0) return 0;
-  return interArea / union;
-}
-
-function computeAppearanceDescriptor(bbox) {
-  const [x, y, width, height] = bbox;
-
-  // Clamp and round to avoid out-of-bounds issues
-  const vx = Math.max(0, Math.floor(x));
-  const vy = Math.max(0, Math.floor(y));
-  const vw = Math.max(1, Math.floor(width));
-  const vh = Math.max(1, Math.floor(height));
-
-  // Use a small, fixed spatial resolution for compact descriptor
-  const TARGET_SIZE = 32;
-
-  const descriptor = tf.tidy(() => {
-    const frame = tf.browser.fromPixels(video);
-    const clampedW = Math.min(vw, frame.shape[1] - vx);
-    const clampedH = Math.min(vh, frame.shape[0] - vy);
-
-    const cropped = frame.slice([vy, vx, 0], [clampedH, clampedW, 3]);
-    const resized = tf.image.resizeBilinear(cropped, [TARGET_SIZE, TARGET_SIZE], true);
-
-    // Convert to float [0,1] and flatten
-    const normalized = resized.toFloat().div(255);
-    const gray = normalized.mean(2); // grayscale
-    const flat = gray.flatten();
-
-    // L2 normalize
-    const eps = 1e-8;
-    const norm = flat.norm().add(eps);
-    const normalizedFlat = flat.div(norm);
-
-    return normalizedFlat.dataSync();
-  });
-
-  // Copy out to a regular Float32Array so tensors can be disposed
-  return new Float32Array(descriptor);
-}
-
-function updateTrackAppearance(track, newDescriptor) {
-  // Exponential moving average of appearance to make descriptor robust
-  const alpha = 0.4;
-  const old = track.descriptor;
-  const len = Math.min(old.length, newDescriptor.length);
-  const merged = new Float32Array(len);
-  for (let i = 0; i < len; i++) {
-    merged[i] = alpha * newDescriptor[i] + (1 - alpha) * old[i];
-  }
-  track.descriptor = merged;
-}
-
-function assignPersonIds(predictions, timestamp) {
-  const personPredictions = predictions.filter((p) => p.class === "person");
-
-  // Age out tracks that haven't been seen recently
-  trackedPersons = trackedPersons.filter(
-    (t) => timestamp - t.lastSeenTime <= MAX_TRACK_AGE_MS
-  );
-
-  const matches = [];
-  const usedTrackIndices = new Set();
-
-  for (const p of personPredictions) {
-    const descriptor = computeAppearanceDescriptor(p.bbox);
-
-    let bestTrackIndex = -1;
-    let bestScore = -Infinity;
-
-    for (let i = 0; i < trackedPersons.length; i++) {
-      if (usedTrackIndices.has(i)) continue;
-      const track = trackedPersons[i];
-
-      const overlap = iou(p.bbox, track.bbox);
-      if (overlap < IOU_THRESHOLD) continue;
-
-      const sim = cosineSimilarity(descriptor, track.descriptor);
-      if (sim > bestScore) {
-        bestScore = sim;
-        bestTrackIndex = i;
-      }
-    }
-
-    let track;
-    if (bestTrackIndex !== -1 && bestScore >= APPEARANCE_SIM_THRESHOLD) {
-      // Re-associate with existing track
-      track = trackedPersons[bestTrackIndex];
-      usedTrackIndices.add(bestTrackIndex);
-      updateTrackAppearance(track, descriptor);
-      track.bbox = p.bbox.slice();
-      track.lastSeenTime = timestamp;
-    } else {
-      // New person
-      track = {
-        id: nextPersonId++,
-        descriptor,
-        bbox: p.bbox.slice(),
-        lastSeenTime: timestamp
-      };
-      trackedPersons.push(track);
-    }
-
-    matches.push({
-      id: track.id,
-      bbox: track.bbox
-    });
-  }
-
-  return matches;
-}
-
 async function detectFrame() {
   if (!running || !model || video.readyState < 2) {
     requestAnimationFrame(detectFrame);
@@ -275,10 +319,30 @@ async function detectFrame() {
   }
 
   try {
-    const predictions = await model.detect(video, 6);
-    const now = performance.now();
-    const tracked = assignPersonIds(predictions, now);
-    drawCenters(tracked);
+    // Detect all objects
+    const predictions = await model.detect(video, 10); // Increased max detections
+    
+    // Filter for person detections only
+    const personPredictions = predictions.filter((p) => p.class === "person");
+    
+    // Reset current frame tracking
+    personReID.resetCurrentFrame();
+    
+    // Identify each person and assign/update their ID
+    for (const detection of personPredictions) {
+      const id = await personReID.identifyPerson(video, detection);
+      // ID assignment is handled internally
+    }
+    
+    // Clean up persons who haven't been seen recently
+    personReID.cleanupInactivePersons();
+    
+    // Get currently active persons to draw
+    const activePersons = personReID.getActivePersons();
+    
+    // Draw the centers with persistent IDs
+    drawCenters(activePersons);
+    
   } catch (err) {
     console.error("Detection error:", err);
   }
