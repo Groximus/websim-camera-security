@@ -19,7 +19,7 @@ let personsOnLine = new Set();
 let lastCountTimeById = new Map();
 let lastCountInfoById = new Map(); // id -> { x, y, minMove, areaSize, createdAt }
 
-let noCountAreaDurationMs = 3000; // ms the blue "no count" square stays active
+let detectionDurationMs = 3000; // ms the blue "no count" square stays active
 let purpleRegionDurationMs = 5000; // ms the purple ID region stays after last seen
 let idRegions = new Map(); // id -> { x, y, width, height, lastSeen }
 let nextPersonId = 1;
@@ -210,8 +210,8 @@ function drawCenters(predictions) {
     idRegions.forEach((region, id) => {
       if (usedIds.has(id)) return;
 
-      // Only consider regions seen within the last 5 seconds
-      if (nowTime - region.lastSeen > 5000) return;
+      // Only consider regions seen within the configured purple duration
+      if (nowTime - region.lastSeen > purpleRegionDurationMs) return;
 
       const halfW = region.width / 2;
       const halfH = region.height / 2;
@@ -272,7 +272,7 @@ function drawCenters(predictions) {
     // Draw "no count" area if this ID has a last counted position (blue square)
     const lastInfo = lastCountInfoById.get(id);
     if (lastInfo) {
-      if (nowTime - lastInfo.createdAt <= NO_COUNT_AREA_DURATION) {
+      if (nowTime - lastInfo.createdAt <= detectionDurationMs) {
         const { x: lx, y: ly, areaSize } = lastInfo;
         const half = areaSize / 2;
         ctx.beginPath();
@@ -328,7 +328,7 @@ function drawCenters(predictions) {
         let movedEnough = true;
         if (
           lastInfoForMove &&
-          nowTime - lastInfoForMove.createdAt <= NO_COUNT_AREA_DURATION
+          nowTime - lastInfoForMove.createdAt <= detectionDurationMs
         ) {
           const dx = centerX - lastInfoForMove.x;
           const dy = centerY - lastInfoForMove.y;
@@ -386,10 +386,10 @@ function drawCenters(predictions) {
     ctx.fillText(label, labelX, labelY);
   });
 
-  // Draw lingering purple regions for up to 5 seconds after last seen
+  // Draw lingering purple regions for up to the configured duration after last seen
   idRegions.forEach((region, id) => {
     if (newIdRegions.has(id)) return;
-    if (nowTime - region.lastSeen > 5000) return;
+    if (nowTime - region.lastSeen > purpleRegionDurationMs) return;
 
     newIdRegions.set(id, region);
 
@@ -404,7 +404,7 @@ function drawCenters(predictions) {
   // Any regions that have fully expired (no longer drawn) release their IDs back to the pool
   idRegions.forEach((region, id) => {
     if (newIdRegions.has(id)) return;
-    if (nowTime - region.lastSeen <= 5000) return;
+    if (nowTime - region.lastSeen <= purpleRegionDurationMs) return;
     if (!freeIds.includes(id)) {
       freeIds.push(id);
     }
@@ -516,6 +516,8 @@ async function main() {
     const update = () => {
       if (detectionDurationValueEl)
         detectionDurationValueEl.textContent = detectionDurationInput.value;
+      detectionDurationMs =
+        (parseFloat(detectionDurationInput.value) || 0) * 1000;
     };
     detectionDurationInput.addEventListener("input", () => {
       update();
@@ -527,6 +529,8 @@ async function main() {
     const update = () => {
       if (purpleDurationValueEl)
         purpleDurationValueEl.textContent = purpleDurationInput.value;
+      purpleRegionDurationMs =
+        (parseFloat(purpleDurationInput.value) || 0) * 1000;
     };
     purpleDurationInput.addEventListener("input", () => {
       update();
