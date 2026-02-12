@@ -18,7 +18,7 @@ let crossings = 0;
 let personsOnLine = new Set();
 let lastCountTimeById = new Map();
 let lastCountInfoById = new Map(); // id -> { x, y, minMove, areaSize }
-let previousDetections = []; // [{ id, x, y, rect }]
+let idRegions = new Map(); // id -> { x, y, width, height }
 let nextPersonId = 1;
 
 async function setupCamera() {
@@ -182,62 +182,65 @@ function drawCenters(predictions) {
   const personPredictions = predictions.filter((p) => p.class === "person");
   const currentlyOnLine = new Set();
 
-  const updatedDetections = [];
-
-  personPredictions.forEach((p) => {
+  // Build current centers
+  const current = personPredictions.map((p) => {
     const [x, y, width, height] = p.bbox;
     const centerX = x + width / 2;
     const centerY = y + height / 2;
+    return { prediction: p, x: centerX, y: centerY, id: null };
+  });
 
-    let bestMatch = null;
+  // Assign IDs based on staying inside existing ID regions
+  const usedIds = new Set();
+  current.forEach((c) => {
+    let bestId = null;
     let bestDistSq = Infinity;
 
-    previousDetections.forEach((prev) => {
-      const r = prev.rect;
-      if (
-        centerX >= r.x &&
-        centerX <= r.x + r.width &&
-        centerY >= r.y &&
-        centerY <= r.y + r.height
-      ) {
-        const dx = centerX - prev.x;
-        const dy = centerY - prev.y;
+    idRegions.forEach((region, id) => {
+      if (usedIds.has(id)) return;
+
+      const halfW = region.width / 2;
+      const halfH = region.height / 2;
+      const dx = c.x - region.x;
+      const dy = c.y - region.y;
+
+      if (Math.abs(dx) <= halfW && Math.abs(dy) <= halfH) {
         const distSq = dx * dx + dy * dy;
         if (distSq < bestDistSq) {
           bestDistSq = distSq;
-          bestMatch = prev;
+          bestId = id;
         }
       }
     });
 
-    let id;
-    if (bestMatch) {
-      id = bestMatch.id;
-    } else {
-      id = nextPersonId++;
+    if (bestId == null) {
+      bestId = nextPersonId++;
     }
 
-    const rect = { x, y, width, height };
-
-    updatedDetections.push({
-      id,
-      x: centerX,
-      y: centerY,
-      rect
-    });
+    usedIds.add(bestId);
+    c.id = bestId;
   });
 
-  previousDetections = updatedDetections;
-  const current = updatedDetections;
+  // Prepare new regions for this frame
+  const newIdRegions = new Map();
 
   // Now draw everything using the stabilized IDs
   current.forEach((c) => {
-    const { x: centerX, y: centerY, id, rect } = c;
+    const { x: centerX, y: centerY, id } = c;
 
     const radius =
       (Math.max(videoWidth, videoHeight) * 0.0025 + 1) * dpr * 3.5;
 
-    // Draw "no count" area if this ID has a last counted position
+    // Purple region around this dot used for ID consistency
+    const regionHalfSize = radius * 4;
+    newIdRegions.set(id, {
+      x: centerX,
+      y: centerY,
+      width: regionHalfSize * 2,
+      height: regionHalfSize * 2
+    });
+
+    // Draw "no count" area if this ID has a last counted position (blue square)
     const lastInfo = lastCountInfoById.get(id);
     if (lastInfo) {
       const { x: lx, y: ly, areaSize } = lastInfo;
@@ -249,14 +252,17 @@ function drawCenters(predictions) {
       ctx.stroke();
     }
 
-    // Purple tracking rectangle for this detection area
-    if (rect) {
-      ctx.beginPath();
-      ctx.lineWidth = 2 * dpr;
-      ctx.strokeStyle = "rgba(180, 80, 255, 0.9)";
-      ctx.rect(rect.x, rect.y, rect.width, rect.height);
-      ctx.stroke();
-    }
+    // Draw purple rectangle for ID region around the dot
+    ctx.beginPath();
+    ctx.lineWidth = 2 * dpr;
+    ctx.strokeStyle = "rgba(180, 80, 255, 0.95)";
+    ctx.rect(
+      centerX - regionHalfSize,
+      centerY - regionHalfSize,
+      regionHalfSize * 2,
+      regionHalfSize * 2
+    );
+    ctx.stroke();
 
     // Check line crossing
     const key = `${Math.round(centerX)}:${Math.round(centerY)}`;
@@ -348,6 +354,9 @@ function drawCenters(predictions) {
       personsOnLine.delete(key);
     }
   });
+
+  // Update regions for next frame to only those IDs seen this frame
+  idRegions = newIdRegions;
 
   // Draw line on top
   drawLineIfAny();
