@@ -45,11 +45,14 @@ let detectionDurationMs = 3000; // ms the blue "no count" square stays active
 let purpleRegionDurationMs = 5000; // ms the purple ID region stays after last seen
 let lineCooldownMs = 2000; // ms cooldown between counts per ID
 
-// UI-controlled sizing parameters
+ // UI-controlled sizing parameters
 let purpleSizeMultiplier = 4; // controls purple rectangle size
 let lineWidth = 12; // controls main line width
 let dotSizeMultiplier = 3.5; // controls dot radius scaling
 let detectionSquareMultiplier = 4; // controls blue "no count" square size
+
+// Person wholeness: 0 = allow small partial persons, 1 = require nearly full-height persons
+let wholenessLevel = 0.3;
 
 async function setupCamera() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
