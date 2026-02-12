@@ -185,7 +185,7 @@ function drawCenters(predictions) {
     const centerY = y + height / 2;
 
     const radius =
-      (Math.max(videoWidth, videoHeight) * 0.0025 + 1) * dpr * 0.7;
+      (Math.max(videoWidth, videoHeight) * 0.0025 + 1) * dpr * 3.5;
 
     // Check line crossing
     const key = `${Math.round(centerX)}:${Math.round(centerY)}`;
