@@ -225,9 +225,18 @@ function drawCenters(predictions) {
     });
 
     if (bestId == null) {
-      // Prefer reusing freed IDs first, then allocate a new one
+      // Prefer reusing the lowest freed ID first, then allocate a new one
       if (freeIds.length > 0) {
-        bestId = freeIds.shift();
+        let minIndex = 0;
+        let minValue = freeIds[0];
+        for (let i = 1; i < freeIds.length; i++) {
+          if (freeIds[i] < minValue) {
+            minValue = freeIds[i];
+            minIndex = i;
+          }
+        }
+        bestId = minValue;
+        freeIds.splice(minIndex, 1);
       } else {
         bestId = nextPersonId++;
       }
