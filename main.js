@@ -5,6 +5,7 @@ const video = document.getElementById("video");
 const overlay = document.getElementById("overlay");
 const ctx = overlay.getContext("2d", { willReadFrequently: false });
 const lineToolBtn = document.getElementById("line-tool-btn");
+const eraseToolBtn = document.getElementById("erase-tool-btn");
 const counterEl = document.getElementById("counter");
 
 let model = null;
@@ -12,8 +13,10 @@ let stream = null;
 let running = false;
 
 let lineToolActive = false;
+let eraseToolActive = false;
 let linePoints = [];
-let lineSegment = null; // { p1: {x,y}, p2: {x,y} }
+let lineSegments = []; // array of { p1: {x,y}, p2: {x,y} }
+let hoveredLineIndex = -1;
 let crossings = 0;
 let personsOnLine = new Set();
 let lastCountTimeById = new Map();
@@ -106,10 +109,11 @@ function handleLineToolPointer(evt) {
   linePoints.push(point);
 
   if (linePoints.length === 2) {
-    lineSegment = {
+    const newSegment = {
       p1: linePoints[0],
       p2: linePoints[1]
     };
+    lineSegments.push(newSegment);
     linePoints = [];
     personsOnLine.clear();
     lineToolActive = false;
@@ -123,22 +127,95 @@ function setupLineTool() {
 
   lineToolBtn.addEventListener("click", () => {
     lineToolActive = !lineToolActive;
-    linePoints = [];
-    personsOnLine.clear();
-
     if (lineToolActive) {
-      lineSegment = null;
-      lineToolBtn.classList.add("active");
+      eraseToolActive = false;
+      if (eraseToolBtn) eraseToolBtn.classList.remove("active");
+      linePoints = [];
+      personsOnLine.clear();
       overlay.style.cursor = "crosshair";
+      lineToolBtn.classList.add("active");
     } else {
       lineToolBtn.classList.remove("active");
       overlay.style.cursor = "default";
     }
   });
 
-  overlay.addEventListener("click", handleLineToolPointer);
-  overlay.addEventListener("touchstart", handleLineToolPointer, {
-    passive: false
+  if (eraseToolBtn) {
+    eraseToolBtn.addEventListener("click", () => {
+      eraseToolActive = !eraseToolActive;
+      hoveredLineIndex = -1;
+      if (eraseToolActive) {
+        lineToolActive = false;
+        linePoints = [];
+        lineToolBtn.classList.remove("active");
+        overlay.style.cursor = "pointer";
+        eraseToolBtn.classList.add("active");
+      } else {
+        overlay.style.cursor = "default";
+        eraseToolBtn.classList.remove("active");
+      }
+    });
+  }
+
+  overlay.addEventListener("click", (evt) => {
+    if (lineToolActive) {
+      handleLineToolPointer(evt);
+    } else if (eraseToolActive) {
+      if (hoveredLineIndex >= 0 && hoveredLineIndex < lineSegments.length) {
+        lineSegments.splice(hoveredLineIndex, 1);
+        hoveredLineIndex = -1;
+        personsOnLine.clear();
+      }
+    }
+  });
+
+  overlay.addEventListener(
+    "touchstart",
+    (evt) => {
+      if (lineToolActive) {
+        handleLineToolPointer(evt);
+      }
+    },
+    {
+      passive: false
+    }
+  );
+
+  overlay.addEventListener("mousemove", (evt) => {
+    if (!eraseToolActive || lineSegments.length === 0) {
+      if (hoveredLineIndex !== -1) {
+        hoveredLineIndex = -1;
+      }
+      return;
+    }
+    const point = getCanvasCoordinates(evt);
+    if (!point) return;
+
+    const { x, y } = point;
+    let nearestIndex = -1;
+    let nearestDist = Infinity;
+    for (let i = 0; i < lineSegments.length; i++) {
+      const seg = lineSegments[i];
+      const dist = pointToSegmentDistance(
+        x,
+        y,
+        seg.p1.x,
+        seg.p1.y,
+        seg.p2.x,
+        seg.p2.y
+      );
+      if (dist < nearestDist) {
+        nearestDist = dist;
+        nearestIndex = i;
+      }
+    }
+
+    const threshold = 20;
+    if (nearestDist <= threshold) {
+      hoveredLineIndex = nearestIndex;
+    } else {
+      hoveredLineIndex = -1;
+    }
   });
 }
 
@@ -168,16 +245,22 @@ function pointToSegmentDistance(px, py, x1, y1, x2, y2) {
   return Math.sqrt(ddx * ddx + ddy * ddy);
 }
 
-function drawLineIfAny() {
-  if (!lineSegment) return;
+function drawLinesIfAny() {
+  if (!lineSegments || lineSegments.length === 0) return;
 
-  const { p1, p2 } = lineSegment;
-  ctx.beginPath();
-  ctx.moveTo(p1.x, p1.y);
-  ctx.lineTo(p2.x, p2.y);
-  ctx.lineWidth = lineWidth;
-  ctx.strokeStyle = "rgba(0, 180, 255, 0.9)";
-  ctx.stroke();
+  lineSegments.forEach((segment, index) => {
+    const { p1, p2 } = segment;
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.lineWidth = lineWidth;
+    if (eraseToolActive && index === hoveredLineIndex) {
+      ctx.strokeStyle = "rgba(255, 80, 80, 0.7)";
+    } else {
+      ctx.strokeStyle = "rgba(0, 180, 255, 0.9)";
+    }
+    ctx.stroke();
+  });
 }
 
 function drawCenters(predictions) {
@@ -302,19 +385,22 @@ function drawCenters(predictions) {
     // Check line crossing
     const key = `${Math.round(centerX)}:${Math.round(centerY)}`;
     let nearLine = false;
-    if (lineSegment) {
-      const { p1, p2 } = lineSegment;
-      const dist = pointToSegmentDistance(
-        centerX,
-        centerY,
-        p1.x,
-        p1.y,
-        p2.x,
-        p2.y
-      );
+    if (lineSegments && lineSegments.length > 0) {
       const threshold = radius * 1.4;
-      if (dist <= threshold) {
-        nearLine = true;
+      for (let i = 0; i < lineSegments.length; i++) {
+        const { p1, p2 } = lineSegments[i];
+        const dist = pointToSegmentDistance(
+          centerX,
+          centerY,
+          p1.x,
+          p1.y,
+          p2.x,
+          p2.y
+        );
+        if (dist <= threshold) {
+          nearLine = true;
+          break;
+        }
       }
     }
 
@@ -421,8 +507,8 @@ function drawCenters(predictions) {
   // Update regions for next frame
   idRegions = newIdRegions;
 
-  // Draw line on top
-  drawLineIfAny();
+  // Draw lines on top
+  drawLinesIfAny();
 }
 
 async function detectFrame() {
@@ -457,6 +543,8 @@ async function main() {
   const detectionDurationInput = document.getElementById("detection-duration");
   const purpleDurationInput = document.getElementById("purple-duration");
   const lineCooldownInput = document.getElementById("line-cooldown");
+  const resetCounterBtn = document.getElementById("reset-counter-btn");
+  const deleteLinesBtn = document.getElementById("delete-lines-btn");
 
   const purpleSizeValueEl = document.getElementById("purple-size-value");
   const lineWidthValueEl = document.getElementById("line-width-value");
@@ -553,6 +641,24 @@ async function main() {
       update();
     });
     update();
+  }
+
+  if (resetCounterBtn) {
+    resetCounterBtn.addEventListener("click", () => {
+      crossings = 0;
+      personsOnLine.clear();
+      lastCountTimeById.clear();
+      lastCountInfoById.clear();
+      updateCounterDisplay();
+    });
+  }
+
+  if (deleteLinesBtn) {
+    deleteLinesBtn.addEventListener("click", () => {
+      lineSegments = [];
+      hoveredLineIndex = -1;
+      personsOnLine.clear();
+    });
   }
 
   running = true;

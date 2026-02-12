@@ -51,10 +51,10 @@ body {
   pointer-events: auto;
 }
 
-#line-tool-btn {
+#line-tool-btn,
+#erase-tool-btn {
   position: absolute;
   top: 8px;
-  left: 8px;
   padding: 6px 10px;
   font-size: 12px;
   border-radius: 6px;
@@ -64,7 +64,16 @@ body {
   cursor: pointer;
 }
 
-#line-tool-btn.active {
+#line-tool-btn {
+  left: 8px;
+}
+
+#erase-tool-btn {
+  left: 94px;
+}
+
+#line-tool-btn.active,
+#erase-tool-btn.active {
   background: rgba(0, 200, 120, 0.95);
 }
 
@@ -134,4 +143,26 @@ body {
   border-radius: 50%;
   background: #0f0;
   border: 2px solid #000;
+}
+
+.control-buttons {
+  grid-column: span 2;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.control-buttons button {
+  padding: 6px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: none;
+  background: rgba(40, 40, 40, 0.95);
+  color: #fff;
+  cursor: pointer;
+}
+
+.control-buttons button:active {
+  background: rgba(80, 80, 80, 0.95);
 }

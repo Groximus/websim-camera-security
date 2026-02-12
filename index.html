@@ -20,6 +20,7 @@
       <video id="video" autoplay playsinline muted></video>
       <canvas id="overlay"></canvas>
       <button id="line-tool-btn" type="button">Line tool</button>
+      <button id="erase-tool-btn" type="button">Erase</button>
       <div id="counter">Count: 0</div>
     </div>
     <div id="controls">
@@ -71,6 +72,10 @@
           <span id="line-cooldown-value" class="slider-value"></span>
         </label>
         <input id="line-cooldown" type="range" min="0" max="30" step="0.1" value="2">
+      </div>
+      <div class="control-buttons">
+        <button id="reset-counter-btn" type="button">Reset counter</button>
+        <button id="delete-lines-btn" type="button">Delete line</button>
       </div>
     </div>
   </div>
