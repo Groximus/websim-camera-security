@@ -19,6 +19,10 @@ let personsOnLine = new Set();
 let lastCountTimeById = new Map();
 let lastCountInfoById = new Map(); // id -> { x, y, minMove, areaSize }
 
+// Person ID tracking across frames
+let previousDetections = []; // [{ id, x, y }]
+let nextPersonId = 1;
+
 async function setupCamera() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     console.error("Camera not supported");
@@ -167,7 +171,7 @@ function drawLineIfAny() {
   ctx.stroke();
 }
 
-function drawCenters(predictions) {
+function drawCenters(personPredictions) {
   ctx.clearRect(0, 0, overlay.width, overlay.height);
 
   const videoWidth = video.videoWidth;
@@ -176,12 +180,10 @@ function drawCenters(predictions) {
   if (!videoWidth || !videoHeight) return;
 
   const dpr = window.devicePixelRatio || 1;
-
-  const personPredictions = predictions.filter((p) => p.class === "person");
   const currentlyOnLine = new Set();
 
   personPredictions.forEach((p, index) => {
-    const id = index + 1;
+    const id = p.id != null ? p.id : index + 1;
     const [x, y, width, height] = p.bbox;
     const centerX = x + width / 2;
     const centerY = y + height / 2;
@@ -304,7 +306,57 @@ async function detectFrame() {
 
   try {
     const predictions = await model.detect(video, 6);
-    drawCenters(predictions);
+
+    // Filter to persons only
+    const personPredictions = predictions.filter((p) => p.class === "person");
+
+    const videoWidth = video.videoWidth;
+    const videoHeight = video.videoHeight;
+
+    if (videoWidth && videoHeight) {
+      // Proximity-based ID assignment
+      const maxDim = Math.max(videoWidth, videoHeight);
+      const maxDist = maxDim * 0.15; // 15% of larger dimension
+      const maxDistSq = maxDist * maxDist;
+
+      const usedPrevIndices = new Set();
+      const newPrevDetections = [];
+
+      personPredictions.forEach((p) => {
+        const [x, y, width, height] = p.bbox;
+        const centerX = x + width / 2;
+        const centerY = y + height / 2;
+
+        let bestIndex = -1;
+        let bestDistSq = Infinity;
+
+        previousDetections.forEach((prev, idx) => {
+          if (usedPrevIndices.has(idx)) return;
+          const dx = centerX - prev.x;
+          const dy = centerY - prev.y;
+          const distSq = dx * dx + dy * dy;
+          if (distSq < bestDistSq) {
+            bestDistSq = distSq;
+            bestIndex = idx;
+          }
+        });
+
+        let assignedId;
+        if (bestIndex !== -1 && bestDistSq <= maxDistSq) {
+          assignedId = previousDetections[bestIndex].id;
+          usedPrevIndices.add(bestIndex);
+        } else {
+          assignedId = nextPersonId++;
+        }
+
+        p.id = assignedId;
+        newPrevDetections.push({ id: assignedId, x: centerX, y: centerY });
+      });
+
+      previousDetections = newPrevDetections;
+    }
+
+    drawCenters(personPredictions);
   } catch (err) {
     console.error("Detection error:", err);
   }
