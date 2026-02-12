@@ -19,7 +19,8 @@ let personsOnLine = new Set();
 let lastCountTimeById = new Map();
 let lastCountInfoById = new Map(); // id -> { x, y, minMove, areaSize, createdAt }
 
-const NO_COUNT_AREA_DURATION = 3000; // ms the blue "no count" square stays active
+let noCountAreaDurationMs = 3000; // ms the blue "no count" square stays active
+let purpleRegionDurationMs = 5000; // ms the purple ID region stays after last seen
 let idRegions = new Map(); // id -> { x, y, width, height, lastSeen }
 let nextPersonId = 1;
 let freeIds = []; // pool of reusable IDs whose purple regions have expired
