@@ -18,10 +18,7 @@ let crossings = 0;
 let personsOnLine = new Set();
 let lastCountTimeById = new Map();
 let lastCountInfoById = new Map(); // id -> { x, y, minMove, areaSize }
-
-// Person ID tracking across frames
 let previousDetections = []; // [{ id, x, y }]
-let nextPersonId = 1;
 
 async function setupCamera() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -171,7 +168,7 @@ function drawLineIfAny() {
   ctx.stroke();
 }
 
-function drawCenters(personPredictions) {
+function drawCenters(predictions) {
   ctx.clearRect(0, 0, overlay.width, overlay.height);
 
   const videoWidth = video.videoWidth;
@@ -180,13 +177,100 @@ function drawCenters(personPredictions) {
   if (!videoWidth || !videoHeight) return;
 
   const dpr = window.devicePixelRatio || 1;
+
+  const personPredictions = predictions.filter((p) => p.class === "person");
   const currentlyOnLine = new Set();
 
-  personPredictions.forEach((p, index) => {
-    const id = p.id != null ? p.id : index + 1;
+  // Build current centers
+  const current = personPredictions.map((p) => {
     const [x, y, width, height] = p.bbox;
     const centerX = x + width / 2;
     const centerY = y + height / 2;
+    return { prediction: p, x: centerX, y: centerY, id: null };
+  });
+
+  // Assign IDs by proximity to previousDetections
+  if (previousDetections.length === 0) {
+    current.forEach((c, i) => {
+      c.id = i + 1;
+    });
+  } else {
+    const usedPrev = new Set();
+
+    // Greedy nearest-neighbor matching
+    current.forEach((c) => {
+      let bestIdx = -1;
+      let bestDistSq = Infinity;
+      previousDetections.forEach((prev, idx) => {
+        if (usedPrev.has(idx)) return;
+        const dx = c.x - prev.x;
+        const dy = c.y - prev.y;
+        const distSq = dx * dx + dy * dy;
+        if (distSq < bestDistSq) {
+          bestDistSq = distSq;
+          bestIdx = idx;
+        }
+      });
+      if (bestIdx >= 0) {
+        usedPrev.add(bestIdx);
+        c.id = previousDetections[bestIdx].id;
+      }
+    });
+
+    // Any remaining without id get new ids after the max previous id
+    let maxPrevId =
+      previousDetections.length > 0
+        ? Math.max(...previousDetections.map((p) => p.id))
+        : 0;
+    current.forEach((c) => {
+      if (c.id == null) {
+        maxPrevId += 1;
+        c.id = maxPrevId;
+      }
+    });
+  }
+
+  // Normalize IDs so they are 1..N for the number of persons this frame
+  const uniqueIds = Array.from(new Set(current.map((c) => c.id))).sort(
+    (a, b) => a - b
+  );
+  const idRemap = new Map();
+  uniqueIds.forEach((oldId, idx) => {
+    idRemap.set(oldId, idx + 1);
+  });
+  current.forEach((c) => {
+    c.id = idRemap.get(c.id);
+  });
+
+  // Remap cooldown / no-count info maps to new IDs
+  const newLastCountTimeById = new Map();
+  lastCountTimeById.forEach((value, oldId) => {
+    const newId = idRemap.get(oldId);
+    if (newId != null) {
+      newLastCountTimeById.set(newId, value);
+    }
+  });
+  lastCountTimeById = newLastCountTimeById;
+
+  const newLastCountInfoById = new Map();
+  lastCountInfoById.forEach((value, oldId) => {
+    const newId = idRemap.get(oldId);
+    if (newId != null) {
+      newLastCountInfoById.set(newId, value);
+    }
+  });
+  lastCountInfoById = newLastCountInfoById;
+
+  // Update previousDetections for next frame
+  previousDetections = current.map((c) => ({
+    id: c.id,
+    x: c.x,
+    y: c.y
+  }));
+
+  // Now draw everything using the stabilized IDs
+  current.forEach((c) => {
+    const { x: centerX, y: centerY, id } = c;
 
     const radius =
       (Math.max(videoWidth, videoHeight) * 0.0025 + 1) * dpr * 3.5;
@@ -306,57 +390,7 @@ async function detectFrame() {
 
   try {
     const predictions = await model.detect(video, 6);
-
-    // Filter to persons only
-    const personPredictions = predictions.filter((p) => p.class === "person");
-
-    const videoWidth = video.videoWidth;
-    const videoHeight = video.videoHeight;
-
-    if (videoWidth && videoHeight) {
-      // Proximity-based ID assignment
-      const maxDim = Math.max(videoWidth, videoHeight);
-      const maxDist = maxDim * 0.15; // 15% of larger dimension
-      const maxDistSq = maxDist * maxDist;
-
-      const usedPrevIndices = new Set();
-      const newPrevDetections = [];
-
-      personPredictions.forEach((p) => {
-        const [x, y, width, height] = p.bbox;
-        const centerX = x + width / 2;
-        const centerY = y + height / 2;
-
-        let bestIndex = -1;
-        let bestDistSq = Infinity;
-
-        previousDetections.forEach((prev, idx) => {
-          if (usedPrevIndices.has(idx)) return;
-          const dx = centerX - prev.x;
-          const dy = centerY - prev.y;
-          const distSq = dx * dx + dy * dy;
-          if (distSq < bestDistSq) {
-            bestDistSq = distSq;
-            bestIndex = idx;
-          }
-        });
-
-        let assignedId;
-        if (bestIndex !== -1 && bestDistSq <= maxDistSq) {
-          assignedId = previousDetections[bestIndex].id;
-          usedPrevIndices.add(bestIndex);
-        } else {
-          assignedId = nextPersonId++;
-        }
-
-        p.id = assignedId;
-        newPrevDetections.push({ id: assignedId, x: centerX, y: centerY });
-      });
-
-      previousDetections = newPrevDetections;
-    }
-
-    drawCenters(personPredictions);
+    drawCenters(predictions);
   } catch (err) {
     console.error("Detection error:", err);
   }
