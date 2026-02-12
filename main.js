@@ -160,7 +160,7 @@ function drawLineIfAny() {
   ctx.beginPath();
   ctx.moveTo(p1.x, p1.y);
   ctx.lineTo(p2.x, p2.y);
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 12;
   ctx.strokeStyle = "rgba(0, 180, 255, 0.9)";
   ctx.stroke();
 }
