@@ -4,212 +4,18 @@ import * as cocoSsd from "@tensorflow-models/coco-ssd";
 const video = document.getElementById("video");
 const overlay = document.getElementById("overlay");
 const ctx = overlay.getContext("2d", { willReadFrequently: false });
+const lineToolBtn = document.getElementById("line-tool-btn");
+const counterEl = document.getElementById("counter");
 
 let model = null;
 let stream = null;
 let running = false;
 
-// Person re-identification system
-class PersonReIdentification {
-  constructor() {
-    this.knownPersons = new Map(); // Map<id, {embedding, lastSeen, activeFrames}>
-    this.nextId = 1;
-    this.similarityThreshold = 0.65; // Cosine similarity threshold for matching
-    this.inactivityThreshold = 90; // Frames before a person is considered "left"
-    this.frameCount = 0;
-    this.minDetectionConfidence = 0.6; // Higher confidence for whole person detection
-    this.minDetectionArea = 0.02; // Minimum 2% of frame area
-  }
-
-  // Extract features from a person detection
-  async extractFeatures(videoElement, bbox) {
-    return tf.tidy(() => {
-      const [x, y, width, height] = bbox;
-      
-      // Create a canvas to extract the person region
-      const canvas = document.createElement('canvas');
-      const ctx = canvas.getContext('2d');
-      
-      // Normalize dimensions
-      const videoWidth = videoElement.videoWidth;
-      const videoHeight = videoElement.videoHeight;
-      
-      // Set canvas size to a standard size for consistent feature extraction
-      const targetSize = 224;
-      canvas.width = targetSize;
-      canvas.height = targetSize;
-      
-      // Draw the person crop, scaled to target size
-      ctx.drawImage(
-        videoElement,
-        x, y, width, height,
-        0, 0, targetSize, targetSize
-      );
-      
-      // Convert to tensor
-      const tensor = tf.browser.fromPixels(canvas);
-      
-      // Normalize to [-1, 1] range (MobileNet preprocessing)
-      const normalized = tensor.toFloat()
-        .div(127.5)
-        .sub(1.0);
-      
-      // Add batch dimension
-      const batched = normalized.expandDims(0);
-      
-      // Get the base model from coco-ssd and extract features
-      // We'll use the pre-final layer for embeddings
-      const baseModel = model.model;
-      
-      // Get feature vector by running through the model up to a certain layer
-      // For MobileNetV2, we want features before the final classification
-      let features;
-      if (baseModel.layers && baseModel.layers.length > 0) {
-        // Find a good intermediate layer for features
-        const layerName = baseModel.layers[baseModel.layers.length - 2]?.name || 
-                         baseModel.layers[baseModel.layers.length - 3]?.name;
-        
-        if (layerName) {
-          const featureModel = tf.model({
-            inputs: baseModel.input,
-            outputs: baseModel.getLayer(layerName).output
-          });
-          features = featureModel.predict(batched);
-        } else {
-          // Fallback: use the full model prediction as features
-          features = baseModel.predict(batched);
-        }
-      } else {
-        // Ultimate fallback: use simple features from the image
-        features = batched;
-      }
-      
-      // Flatten and normalize the feature vector
-      const flattened = features.reshape([-1]);
-      const normalized_features = tf.div(
-        flattened,
-        tf.norm(flattened).add(1e-6)
-      );
-      
-      // Return as a regular array for storage
-      return normalized_features.arraySync();
-    });
-  }
-
-  // Calculate cosine similarity between two feature vectors
-  cosineSimilarity(vec1, vec2) {
-    if (vec1.length !== vec2.length) return 0;
-    
-    let dotProduct = 0;
-    let norm1 = 0;
-    let norm2 = 0;
-    
-    for (let i = 0; i < vec1.length; i++) {
-      dotProduct += vec1[i] * vec2[i];
-      norm1 += vec1[i] * vec1[i];
-      norm2 += vec2[i] * vec2[i];
-    }
-    
-    const denominator = Math.sqrt(norm1) * Math.sqrt(norm2);
-    if (denominator === 0) return 0;
-    
-    return dotProduct / denominator;
-  }
-
-  // Find matching person or create new ID
-  async identifyPerson(videoElement, detection) {
-    const { bbox, score } = detection;
-    const [x, y, width, height] = bbox;
-    
-    // Filter out low confidence or small detections (partial persons)
-    const videoArea = videoElement.videoWidth * videoElement.videoHeight;
-    const detectionArea = width * height;
-    const areaRatio = detectionArea / videoArea;
-    
-    if (score < this.minDetectionConfidence || areaRatio < this.minDetectionArea) {
-      return null; // Skip partial or low-confidence detections
-    }
-    
-    // Extract features for this detection
-    const features = await this.extractFeatures(videoElement, bbox);
-    
-    // Compare against all known persons
-    let bestMatch = null;
-    let bestSimilarity = 0;
-    
-    for (const [id, person] of this.knownPersons.entries()) {
-      const similarity = this.cosineSimilarity(features, person.embedding);
-      
-      if (similarity > bestSimilarity && similarity > this.similarityThreshold) {
-        bestSimilarity = similarity;
-        bestMatch = id;
-      }
-    }
-    
-    // Update frame count
-    this.frameCount++;
-    
-    if (bestMatch !== null) {
-      // Update existing person
-      const person = this.knownPersons.get(bestMatch);
-      
-      // Update embedding with exponential moving average for robustness
-      const alpha = 0.3; // Weight for new observation
-      for (let i = 0; i < features.length; i++) {
-        person.embedding[i] = alpha * features[i] + (1 - alpha) * person.embedding[i];
-      }
-      
-      person.lastSeen = this.frameCount;
-      person.activeFrames++;
-      person.currentBbox = bbox;
-      
-      return bestMatch;
-    } else {
-      // Create new person
-      const newId = this.nextId++;
-      this.knownPersons.set(newId, {
-        embedding: features,
-        lastSeen: this.frameCount,
-        activeFrames: 1,
-        currentBbox: bbox
-      });
-      
-      return newId;
-    }
-  }
-
-  // Clean up inactive persons
-  cleanupInactivePersons() {
-    for (const [id, person] of this.knownPersons.entries()) {
-      const framesInactive = this.frameCount - person.lastSeen;
-      
-      // Mark person as inactive but keep in memory for re-identification
-      if (framesInactive > this.inactivityThreshold) {
-        person.currentBbox = null; // Not currently visible
-      }
-    }
-  }
-
-  // Get currently active person IDs with their bboxes
-  getActivePersons() {
-    const active = [];
-    for (const [id, person] of this.knownPersons.entries()) {
-      if (person.currentBbox) {
-        active.push({ id, bbox: person.currentBbox });
-      }
-    }
-    return active;
-  }
-
-  // Reset all current bboxes at start of frame
-  resetCurrentFrame() {
-    for (const [id, person] of this.knownPersons.entries()) {
-      person.currentBbox = null;
-    }
-  }
-}
-
-const personReID = new PersonReIdentification();
+let lineToolActive = false;
+let linePoints = [];
+let lineSegment = null; // { p1: {x,y}, p2: {x,y} }
+let crossings = 0;
+let personsOnLine = new Set();
 
 async function setupCamera() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -254,16 +60,112 @@ function resizeCanvas() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 
+function updateCounterDisplay() {
+  if (counterEl) {
+    counterEl.textContent = `Count: ${crossings}`;
+  }
+}
+
+function getCanvasCoordinates(evt) {
+  const rect = overlay.getBoundingClientRect();
+  const clientX =
+    evt.touches && evt.touches.length ? evt.touches[0].clientX : evt.clientX;
+  const clientY =
+    evt.touches && evt.touches.length ? evt.touches[0].clientY : evt.clientY;
+
+  const xNorm = (clientX - rect.left) / rect.width;
+  const yNorm = (clientY - rect.top) / rect.height;
+
+  const x = xNorm * video.videoWidth;
+  const y = yNorm * video.videoHeight;
+  return { x, y };
+}
+
+function handleLineToolPointer(evt) {
+  if (!lineToolActive) return;
+  evt.preventDefault();
+
+  const point = getCanvasCoordinates(evt);
+  if (!point) return;
+
+  linePoints.push(point);
+
+  if (linePoints.length === 2) {
+    lineSegment = {
+      p1: linePoints[0],
+      p2: linePoints[1]
+    };
+    linePoints = [];
+    personsOnLine.clear();
+    lineToolActive = false;
+    lineToolBtn.classList.remove("active");
+    overlay.style.cursor = "default";
+  }
+}
+
+function setupLineTool() {
+  if (!lineToolBtn) return;
+
+  lineToolBtn.addEventListener("click", () => {
+    lineToolActive = !lineToolActive;
+    linePoints = [];
+    personsOnLine.clear();
+
+    if (lineToolActive) {
+      lineSegment = null;
+      lineToolBtn.classList.add("active");
+      overlay.style.cursor = "crosshair";
+    } else {
+      lineToolBtn.classList.remove("active");
+      overlay.style.cursor = "default";
+    }
+  });
+
+  overlay.addEventListener("click", handleLineToolPointer);
+  overlay.addEventListener("touchstart", handleLineToolPointer, {
+    passive: false
+  });
+}
+
 window.addEventListener("resize", () => {
   resizeCanvas();
 });
 
 async function loadModel() {
   model = await cocoSsd.load({ base: "lite_mobilenet_v2" });
-  console.log("Model loaded successfully");
 }
 
-function drawCenters(activePersons) {
+function pointToSegmentDistance(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  if (dx === 0 && dy === 0) {
+    const ddx = px - x1;
+    const ddy = py - y1;
+    return Math.sqrt(ddx * ddx + ddy * ddy);
+  }
+  const t =
+    ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy);
+  const clampedT = Math.max(0, Math.min(1, t));
+  const projX = x1 + clampedT * dx;
+  const projY = y1 + clampedT * dy;
+  const ddx = px - projX;
+  const ddy = py - projY;
+  return Math.sqrt(ddx * ddx + ddy * ddy);
+}
+
+function drawLineIfAny() {
+  if (!lineSegment) return;
+
+  const { p1, p2 } = lineSegment;
+  ctx.beginPath();
+  ctx.moveTo(p1.x, p1.y);
+  ctx.lineTo(p2.x, p2.y);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = "rgba(0, 180, 255, 0.9)";
+  ctx.stroke();
+}
+
+function drawCenters(predictions) {
   ctx.clearRect(0, 0, overlay.width, overlay.height);
 
   const videoWidth = video.videoWidth;
@@ -273,14 +175,45 @@ function drawCenters(activePersons) {
 
   const dpr = window.devicePixelRatio || 1;
 
-  activePersons.forEach(({ id, bbox }) => {
-    const [x, y, width, height] = bbox;
+  const personPredictions = predictions.filter((p) => p.class === "person");
+  const currentlyOnLine = new Set();
+
+  personPredictions.forEach((p, index) => {
+    const id = index + 1;
+    const [x, y, width, height] = p.bbox;
     const centerX = x + width / 2;
     const centerY = y + height / 2;
 
-    // Draw directly in video pixel coordinates; canvas is matched to video
     const radius =
       (Math.max(videoWidth, videoHeight) * 0.0025 + 1) * dpr * 0.7;
+
+    // Check line crossing
+    const key = `${Math.round(centerX)}:${Math.round(centerY)}`;
+    let nearLine = false;
+    if (lineSegment) {
+      const { p1, p2 } = lineSegment;
+      const dist = pointToSegmentDistance(
+        centerX,
+        centerY,
+        p1.x,
+        p1.y,
+        p2.x,
+        p2.y
+      );
+      const threshold = radius * 1.4;
+      if (dist <= threshold) {
+        nearLine = true;
+      }
+    }
+
+    if (nearLine) {
+      currentlyOnLine.add(key);
+      if (!personsOnLine.has(key)) {
+        personsOnLine.add(key);
+        crossings += 1;
+        updateCounterDisplay();
+      }
+    }
 
     // Dot
     ctx.beginPath();
@@ -301,15 +234,23 @@ function drawCenters(activePersons) {
     const labelX = centerX + radius * 1.4;
     const labelY = centerY;
 
-    // Outline for readability
     ctx.lineWidth = 3 * dpr;
     ctx.strokeStyle = "rgba(0, 0, 0, 0.8)";
     ctx.strokeText(label, labelX, labelY);
 
-    // Text fill
     ctx.fillStyle = "#ffffff";
     ctx.fillText(label, labelX, labelY);
   });
+
+  // Remove persons that are no longer on the line
+  personsOnLine.forEach((key) => {
+    if (!currentlyOnLine.has(key)) {
+      personsOnLine.delete(key);
+    }
+  });
+
+  // Draw line on top
+  drawLineIfAny();
 }
 
 async function detectFrame() {
@@ -319,30 +260,8 @@ async function detectFrame() {
   }
 
   try {
-    // Detect all objects
-    const predictions = await model.detect(video, 10); // Increased max detections
-    
-    // Filter for person detections only
-    const personPredictions = predictions.filter((p) => p.class === "person");
-    
-    // Reset current frame tracking
-    personReID.resetCurrentFrame();
-    
-    // Identify each person and assign/update their ID
-    for (const detection of personPredictions) {
-      const id = await personReID.identifyPerson(video, detection);
-      // ID assignment is handled internally
-    }
-    
-    // Clean up persons who haven't been seen recently
-    personReID.cleanupInactivePersons();
-    
-    // Get currently active persons to draw
-    const activePersons = personReID.getActivePersons();
-    
-    // Draw the centers with persistent IDs
-    drawCenters(activePersons);
-    
+    const predictions = await model.detect(video, 6);
+    drawCenters(predictions);
   } catch (err) {
     console.error("Detection error:", err);
   }
@@ -354,6 +273,9 @@ async function main() {
   await setupCamera();
   await tf.ready();
   await loadModel();
+
+  setupLineTool();
+  updateCounterDisplay();
 
   running = true;
   detectFrame();
