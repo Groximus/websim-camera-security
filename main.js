@@ -21,9 +21,11 @@ let lastCountInfoById = new Map(); // id -> { x, y, minMove, areaSize }
 let idRegions = new Map(); // id -> { x, y, width, height, lastSeen }
 let nextPersonId = 1;
 
-let purpleSizeFactor = 1;
-let dotSizeFactor = 1;
-let lineSizeFactor = 1;
+// UI-controlled sizing parameters
+let purpleSizeMultiplier = 4; // controls purple rectangle size
+let lineWidth = 12; // controls main line width
+let dotSizeMultiplier = 3.5; // controls dot radius scaling
+let detectionSquareMultiplier = 4; // controls blue "no count" square size
 
 async function setupCamera() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -168,33 +170,9 @@ function drawLineIfAny() {
   ctx.beginPath();
   ctx.moveTo(p1.x, p1.y);
   ctx.lineTo(p2.x, p2.y);
-  ctx.lineWidth = 12;
+  ctx.lineWidth = lineWidth;
   ctx.strokeStyle = "rgba(0, 180, 255, 0.9)";
   ctx.stroke();
-}
-
-function setupSliders() {
-  const purpleSlider = document.getElementById("purple-size-slider");
-  const dotSlider = document.getElementById("dot-size-slider");
-  const lineSlider = document.getElementById("line-size-slider");
-
-  if (purpleSlider) {
-    purpleSlider.addEventListener("input", () => {
-      purpleSizeFactor = parseFloat(purpleSlider.value) || 1;
-    });
-  }
-
-  if (dotSlider) {
-    dotSlider.addEventListener("input", () => {
-      dotSizeFactor = parseFloat(dotSlider.value) || 1;
-    });
-  }
-
-  if (lineSlider) {
-    lineSlider.addEventListener("input", () => {
-      lineSizeFactor = parseFloat(lineSlider.value) || 1;
-    });
-  }
 }
 
 function drawCenters(predictions) {
@@ -206,11 +184,10 @@ function drawCenters(predictions) {
   if (!videoWidth || !videoHeight) return;
 
   const dpr = window.devicePixelRatio || 1;
+  const nowTime = performance.now();
 
   const personPredictions = predictions.filter((p) => p.class === "person");
   const currentlyOnLine = new Set();
-
-  const now = performance.now();
 
   // Build current centers
   const current = personPredictions.map((p) => {
@@ -228,6 +205,9 @@ function drawCenters(predictions) {
 
     idRegions.forEach((region, id) => {
       if (usedIds.has(id)) return;
+
+      // Only consider regions seen within the last 5 seconds
+      if (nowTime - region.lastSeen > 5000) return;
 
       const halfW = region.width / 2;
       const halfH = region.height / 2;
@@ -258,18 +238,17 @@ function drawCenters(predictions) {
   current.forEach((c) => {
     const { x: centerX, y: centerY, id } = c;
 
-    const baseRadius =
-      (Math.max(videoWidth, videoHeight) * 0.0025 + 1) * dpr * 3.5;
-    const radius = baseRadius * dotSizeFactor;
+    const radius =
+      (Math.max(videoWidth, videoHeight) * 0.0025 + 1) * dpr * dotSizeMultiplier;
 
     // Purple region around this dot used for ID consistency
-    const regionHalfSize = radius * 4 * purpleSizeFactor;
+    const regionHalfSize = radius * purpleSizeMultiplier;
     newIdRegions.set(id, {
       x: centerX,
       y: centerY,
       width: regionHalfSize * 2,
       height: regionHalfSize * 2,
-      lastSeen: now
+      lastSeen: nowTime
     });
 
     // Draw "no count" area if this ID has a last counted position (blue square)
@@ -309,7 +288,7 @@ function drawCenters(predictions) {
         p2.x,
         p2.y
       );
-      const threshold = radius * 1.4 * lineSizeFactor;
+      const threshold = radius * 1.4;
       if (dist <= threshold) {
         nearLine = true;
       }
@@ -318,7 +297,7 @@ function drawCenters(predictions) {
     if (nearLine) {
       currentlyOnLine.add(key);
       if (!personsOnLine.has(key)) {
-        const now = performance.now();
+        const now = nowTime;
         const lastTime = lastCountTimeById.get(id) || 0;
 
         // Check minimum movement from the last counted position
@@ -339,8 +318,8 @@ function drawCenters(predictions) {
           lastCountTimeById.set(id, now);
 
           // Store last counted position and "no count" area size
-          const areaSize = radius * 4 * lineSizeFactor;
-          const minMove = radius * 2 * lineSizeFactor;
+          const areaSize = radius * detectionSquareMultiplier;
+          const minMove = radius * 2;
           lastCountInfoById.set(id, {
             x: centerX,
             y: centerY,
@@ -380,17 +359,25 @@ function drawCenters(predictions) {
     ctx.fillText(label, labelX, labelY);
   });
 
+  // Draw lingering purple regions for up to 5 seconds after last seen
+  idRegions.forEach((region, id) => {
+    if (newIdRegions.has(id)) return;
+    if (nowTime - region.lastSeen > 5000) return;
+
+    newIdRegions.set(id, region);
+
+    const { x, y, width, height } = region;
+    ctx.beginPath();
+    ctx.lineWidth = 2 * dpr;
+    ctx.strokeStyle = "rgba(180, 80, 255, 0.5)";
+    ctx.rect(x - width / 2, y - height / 2, width, height);
+    ctx.stroke();
+  });
+
   // Remove persons that are no longer on the line
   personsOnLine.forEach((key) => {
     if (!currentlyOnLine.has(key)) {
       personsOnLine.delete(key);
-    }
-  });
-
-  // Keep ID regions alive for up to 5 seconds after last seen
-  idRegions.forEach((region, id) => {
-    if (!newIdRegions.has(id) && now - region.lastSeen <= 5000) {
-      newIdRegions.set(id, region);
     }
   });
 
@@ -423,8 +410,38 @@ async function main() {
   await loadModel();
 
   setupLineTool();
-  setupSliders();
   updateCounterDisplay();
+
+  // Hook up slider controls
+  const purpleSizeInput = document.getElementById("purple-size");
+  const lineWidthInput = document.getElementById("line-width");
+  const dotSizeInput = document.getElementById("dot-size");
+  const squareSizeInput = document.getElementById("square-size");
+
+  if (purpleSizeInput) {
+    purpleSizeInput.addEventListener("input", (e) => {
+      purpleSizeMultiplier = parseFloat(e.target.value) || purpleSizeMultiplier;
+    });
+  }
+
+  if (lineWidthInput) {
+    lineWidthInput.addEventListener("input", (e) => {
+      lineWidth = parseFloat(e.target.value) || lineWidth;
+    });
+  }
+
+  if (dotSizeInput) {
+    dotSizeInput.addEventListener("input", (e) => {
+      dotSizeMultiplier = parseFloat(e.target.value) || dotSizeMultiplier;
+    });
+  }
+
+  if (squareSizeInput) {
+    squareSizeInput.addEventListener("input", (e) => {
+      detectionSquareMultiplier =
+        parseFloat(e.target.value) || detectionSquareMultiplier;
+    });
+  }
 
   running = true;
   detectFrame();

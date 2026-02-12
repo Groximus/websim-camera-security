@@ -20,21 +20,25 @@
       <video id="video" autoplay playsinline muted></video>
       <canvas id="overlay"></canvas>
       <button id="line-tool-btn" type="button">Line tool</button>
-      <div id="controls">
-        <label>
-          Purple size
-          <input id="purple-size-slider" type="range" min="0.5" max="2" step="0.1" value="1" />
-        </label>
-        <label>
-          Dot size
-          <input id="dot-size-slider" type="range" min="0.5" max="2" step="0.1" value="1" />
-        </label>
-        <label>
-          Line area size
-          <input id="line-size-slider" type="range" min="0.5" max="2" step="0.1" value="1" />
-        </label>
-      </div>
       <div id="counter">Count: 0</div>
+    </div>
+    <div id="controls">
+      <div class="control-group">
+        <label for="purple-size">Size of purple</label>
+        <input id="purple-size" type="range" min="1" max="8" step="0.5" value="4">
+      </div>
+      <div class="control-group">
+        <label for="line-width">Line width</label>
+        <input id="line-width" type="range" min="2" max="40" step="1" value="12">
+      </div>
+      <div class="control-group">
+        <label for="dot-size">Size of dots</label>
+        <input id="dot-size" type="range" min="1" max="8" step="0.5" value="3.5">
+      </div>
+      <div class="control-group">
+        <label for="square-size">Size of line detection squares</label>
+        <input id="square-size" type="range" min="1" max="8" step="0.5" value="4">
+      </div>
     </div>
   </div>
   <script type="module" src="./main.js"></script>
