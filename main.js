@@ -18,8 +18,12 @@ let crossings = 0;
 let personsOnLine = new Set();
 let lastCountTimeById = new Map();
 let lastCountInfoById = new Map(); // id -> { x, y, minMove, areaSize }
-let idRegions = new Map(); // id -> { x, y, width, height }
+let idRegions = new Map(); // id -> { x, y, width, height, lastSeen }
 let nextPersonId = 1;
+
+let purpleSizeFactor = 1;
+let dotSizeFactor = 1;
+let lineSizeFactor = 1;
 
 async function setupCamera() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -169,6 +173,30 @@ function drawLineIfAny() {
   ctx.stroke();
 }
 
+function setupSliders() {
+  const purpleSlider = document.getElementById("purple-size-slider");
+  const dotSlider = document.getElementById("dot-size-slider");
+  const lineSlider = document.getElementById("line-size-slider");
+
+  if (purpleSlider) {
+    purpleSlider.addEventListener("input", () => {
+      purpleSizeFactor = parseFloat(purpleSlider.value) || 1;
+    });
+  }
+
+  if (dotSlider) {
+    dotSlider.addEventListener("input", () => {
+      dotSizeFactor = parseFloat(dotSlider.value) || 1;
+    });
+  }
+
+  if (lineSlider) {
+    lineSlider.addEventListener("input", () => {
+      lineSizeFactor = parseFloat(lineSlider.value) || 1;
+    });
+  }
+}
+
 function drawCenters(predictions) {
   ctx.clearRect(0, 0, overlay.width, overlay.height);
 
@@ -181,6 +209,8 @@ function drawCenters(predictions) {
 
   const personPredictions = predictions.filter((p) => p.class === "person");
   const currentlyOnLine = new Set();
+
+  const now = performance.now();
 
   // Build current centers
   const current = personPredictions.map((p) => {
@@ -228,16 +258,18 @@ function drawCenters(predictions) {
   current.forEach((c) => {
     const { x: centerX, y: centerY, id } = c;
 
-    const radius =
+    const baseRadius =
       (Math.max(videoWidth, videoHeight) * 0.0025 + 1) * dpr * 3.5;
+    const radius = baseRadius * dotSizeFactor;
 
     // Purple region around this dot used for ID consistency
-    const regionHalfSize = radius * 4;
+    const regionHalfSize = radius * 4 * purpleSizeFactor;
     newIdRegions.set(id, {
       x: centerX,
       y: centerY,
       width: regionHalfSize * 2,
-      height: regionHalfSize * 2
+      height: regionHalfSize * 2,
+      lastSeen: now
     });
 
     // Draw "no count" area if this ID has a last counted position (blue square)
@@ -277,7 +309,7 @@ function drawCenters(predictions) {
         p2.x,
         p2.y
       );
-      const threshold = radius * 1.4;
+      const threshold = radius * 1.4 * lineSizeFactor;
       if (dist <= threshold) {
         nearLine = true;
       }
@@ -307,8 +339,8 @@ function drawCenters(predictions) {
           lastCountTimeById.set(id, now);
 
           // Store last counted position and "no count" area size
-          const areaSize = radius * 4;
-          const minMove = radius * 2;
+          const areaSize = radius * 4 * lineSizeFactor;
+          const minMove = radius * 2 * lineSizeFactor;
           lastCountInfoById.set(id, {
             x: centerX,
             y: centerY,
@@ -355,7 +387,14 @@ function drawCenters(predictions) {
     }
   });
 
-  // Update regions for next frame to only those IDs seen this frame
+  // Keep ID regions alive for up to 5 seconds after last seen
+  idRegions.forEach((region, id) => {
+    if (!newIdRegions.has(id) && now - region.lastSeen <= 5000) {
+      newIdRegions.set(id, region);
+    }
+  });
+
+  // Update regions for next frame
   idRegions = newIdRegions;
 
   // Draw line on top
@@ -384,6 +423,7 @@ async function main() {
   await loadModel();
 
   setupLineTool();
+  setupSliders();
   updateCounterDisplay();
 
   running = true;
