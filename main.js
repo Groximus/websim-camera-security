@@ -246,21 +246,37 @@ function pointToSegmentDistance(px, py, x1, y1, x2, y2) {
 }
 
 function drawLinesIfAny() {
-  if (!lineSegments || lineSegments.length === 0) return;
+  if (lineSegments && lineSegments.length > 0) {
+    lineSegments.forEach((segment, index) => {
+      const { p1, p2 } = segment;
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.lineWidth = lineWidth;
+      if (eraseToolActive && index === hoveredLineIndex) {
+        ctx.strokeStyle = "rgba(255, 80, 80, 0.7)";
+      } else {
+        ctx.strokeStyle = "rgba(0, 180, 255, 0.9)";
+      }
+      ctx.stroke();
+    });
+  }
 
-  lineSegments.forEach((segment, index) => {
-    const { p1, p2 } = segment;
+  // Draw placeholder for the first point when placing a new line
+  if (lineToolActive && linePoints.length === 1) {
+    const dpr = window.devicePixelRatio || 1;
+    const { x, y } = linePoints[0];
+    const radius = Math.max(4, lineWidth * 0.4);
+
     ctx.beginPath();
-    ctx.moveTo(p1.x, p1.y);
-    ctx.lineTo(p2.x, p2.y);
-    ctx.lineWidth = lineWidth;
-    if (eraseToolActive && index === hoveredLineIndex) {
-      ctx.strokeStyle = "rgba(255, 80, 80, 0.7)";
-    } else {
-      ctx.strokeStyle = "rgba(0, 180, 255, 0.9)";
-    }
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(0, 180, 255, 0.4)";
+    ctx.fill();
+
+    ctx.lineWidth = 2 * dpr;
+    ctx.strokeStyle = "rgba(0, 180, 255, 0.9)";
     ctx.stroke();
-  });
+  }
 }
 
 function drawCenters(predictions) {
