@@ -453,30 +453,85 @@ async function main() {
   const lineWidthInput = document.getElementById("line-width");
   const dotSizeInput = document.getElementById("dot-size");
   const squareSizeInput = document.getElementById("square-size");
+  const detectionDurationInput = document.getElementById("detection-duration");
+  const purpleDurationInput = document.getElementById("purple-duration");
+
+  const purpleSizeValueEl = document.getElementById("purple-size-value");
+  const lineWidthValueEl = document.getElementById("line-width-value");
+  const dotSizeValueEl = document.getElementById("dot-size-value");
+  const squareSizeValueEl = document.getElementById("square-size-value");
+  const detectionDurationValueEl = document.getElementById(
+    "detection-duration-value"
+  );
+  const purpleDurationValueEl = document.getElementById(
+    "purple-duration-value"
+  );
 
   if (purpleSizeInput) {
+    const update = () => {
+      if (purpleSizeValueEl) purpleSizeValueEl.textContent = purpleSizeInput.value;
+    };
     purpleSizeInput.addEventListener("input", (e) => {
       purpleSizeMultiplier = parseFloat(e.target.value) || purpleSizeMultiplier;
+      update();
     });
+    update();
   }
 
   if (lineWidthInput) {
+    const update = () => {
+      if (lineWidthValueEl) lineWidthValueEl.textContent = lineWidthInput.value;
+    };
     lineWidthInput.addEventListener("input", (e) => {
       lineWidth = parseFloat(e.target.value) || lineWidth;
+      update();
     });
+    update();
   }
 
   if (dotSizeInput) {
+    const update = () => {
+      if (dotSizeValueEl) dotSizeValueEl.textContent = dotSizeInput.value;
+    };
     dotSizeInput.addEventListener("input", (e) => {
       dotSizeMultiplier = parseFloat(e.target.value) || dotSizeMultiplier;
+      update();
     });
+    update();
   }
 
   if (squareSizeInput) {
+    const update = () => {
+      if (squareSizeValueEl) squareSizeValueEl.textContent = squareSizeInput.value;
+    };
     squareSizeInput.addEventListener("input", (e) => {
       detectionSquareMultiplier =
         parseFloat(e.target.value) || detectionSquareMultiplier;
+      update();
     });
+    update();
+  }
+
+  if (detectionDurationInput) {
+    const update = () => {
+      if (detectionDurationValueEl)
+        detectionDurationValueEl.textContent = detectionDurationInput.value;
+    };
+    detectionDurationInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (purpleDurationInput) {
+    const update = () => {
+      if (purpleDurationValueEl)
+        purpleDurationValueEl.textContent = purpleDurationInput.value;
+    };
+    purpleDurationInput.addEventListener("input", () => {
+      update();
+    });
+    update();
   }
 
   running = true;

@@ -102,6 +102,12 @@ body {
   opacity: 0.9;
 }
 
+.slider-value {
+  margin-left: 4px;
+  opacity: 0.8;
+  font-variant-numeric: tabular-nums;
+}
+
 .control-group input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
