@@ -1,3 +1,5 @@
+__DELETE_ME__
+
 import * as tf from "@tensorflow/tfjs";
 import * as cocoSsd from "@tensorflow-models/coco-ssd";
 
@@ -6,28 +8,33 @@ const overlay = document.getElementById("overlay");
 const ctx = overlay.getContext("2d", { willReadFrequently: false });
 const lineToolBtn = document.getElementById("line-tool-btn");
 const eraseToolBtn = document.getElementById("erase-tool-btn");
-const counterEl = document.getElementById("counter");
+const counterContainerEl = document.getElementById("counter");
+const newLineToolBtn = document.getElementById("new-line-tool-btn");
+const deleteLineToolBtn = document.getElementById("delete-line-tool-btn");
 
 let model = null;
 let stream = null;
 let running = false;
 
+// Line tools and line placement
+const lineTools = []; // { id, crossings, personsOnLine, lastCountTimeById, lastCountInfoById }
+let activeToolId = 1;
 let lineToolActive = false;
 let eraseToolActive = false;
 let linePoints = [];
-let lineSegments = []; // array of { p1: {x,y}, p2: {x,y} }
-let hoveredLineIndex = -1;
-let crossings = 0;
-let personsOnLine = new Set();
-let lastCountTimeById = new Map();
-let lastCountInfoById = new Map(); // id -> { x, y, minMove, areaSize, createdAt }
+let lineSegments = []; // array of { p1: {x,y}, p2: {x,y}, toolId }
+let hoveredLine = { index: -1, toolId: null };
 
-let detectionDurationMs = 3000; // ms the blue "no count" square stays active
-let purpleRegionDurationMs = 5000; // ms the purple ID region stays after last seen
-let lineCooldownMs = 2000; // ms cooldown between counts per ID
+// ID / tracking
+let personsOnLineGlobalKeyCounter = 0;
 let idRegions = new Map(); // id -> { x, y, width, height, lastSeen }
 let nextPersonId = 1;
 let freeIds = []; // pool of reusable IDs whose purple regions have expired
+
+// Durations & cooldown (global for all tools)
+let detectionDurationMs = 3000; // ms the blue "no count" square stays active
+let purpleRegionDurationMs = 5000; // ms the purple ID region stays after last seen
+let lineCooldownMs = 2000; // ms cooldown between counts per ID
 
 // UI-controlled sizing parameters
 let purpleSizeMultiplier = 4; // controls purple rectangle size
@@ -67,21 +74,33 @@ async function setupCamera() {
 function resizeCanvas() {
   const dpr = window.devicePixelRatio || 1;
 
-  // Only resize once the video metadata (dimensions) are available
   if (!video.videoWidth || !video.videoHeight) return;
 
-  // Match the canvas internal resolution to the video's intrinsic resolution
   overlay.width = video.videoWidth * dpr;
   overlay.height = video.videoHeight * dpr;
 
-  // Set transform so drawing uses video pixel coordinates
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 
-function updateCounterDisplay() {
-  if (counterEl) {
-    counterEl.textContent = `Count: ${crossings}`;
+function renderCounters() {
+  if (!counterContainerEl) return;
+  if (lineTools.length === 0) {
+    counterContainerEl.textContent = "";
+    return;
   }
+  const parts = lineTools.map(
+    (tool) => `Count ${tool.id}: ${tool.crossings}`
+  );
+  counterContainerEl.textContent = parts.join("   ");
+}
+
+function getActiveTool() {
+  return lineTools.find((t) => t.id === activeToolId) || lineTools[0];
+}
+
+function updateLineToolButtonLabel() {
+  if (!lineToolBtn) return;
+  lineToolBtn.textContent = `Line tool ${activeToolId}`;
 }
 
 function getCanvasCoordinates(evt) {
@@ -91,11 +110,22 @@ function getCanvasCoordinates(evt) {
   const clientY =
     evt.touches && evt.touches.length ? evt.touches[0].clientY : evt.clientY;
 
-  const xNorm = (clientX - rect.left) / rect.width;
-  const yNorm = (clientY - rect.top) / rect.height;
+  const xInElement = clientX - rect.left;
+  const yInElement = clientY - rect.top;
 
-  const x = xNorm * video.videoWidth;
-  const y = yNorm * video.videoHeight;
+  const videoWidth = video.videoWidth;
+  const videoHeight = video.videoHeight;
+  if (!videoWidth || !videoHeight) return null;
+
+  const scale = Math.max(rect.width / videoWidth, rect.height / videoHeight);
+  const displayedWidth = videoWidth * scale;
+  const displayedHeight = videoHeight * scale;
+  const offsetX = (rect.width - displayedWidth) / 2;
+  const offsetY = (rect.height - displayedHeight) / 2;
+
+  const x = (xInElement - offsetX) / scale;
+  const y = (yInElement - offsetY) / scale;
+
   return { x, y };
 }
 
@@ -111,11 +141,15 @@ function handleLineToolPointer(evt) {
   if (linePoints.length === 2) {
     const newSegment = {
       p1: linePoints[0],
-      p2: linePoints[1]
+      p2: linePoints[1],
+      toolId: activeToolId
     };
     lineSegments.push(newSegment);
     linePoints = [];
-    personsOnLine.clear();
+    const tool = getActiveTool();
+    if (tool) {
+      tool.personsOnLine.clear();
+    }
     lineToolActive = false;
     lineToolBtn.classList.remove("active");
     overlay.style.cursor = "default";
@@ -123,31 +157,35 @@ function handleLineToolPointer(evt) {
 }
 
 function setupLineTool() {
-  if (!lineToolBtn) return;
-
-  lineToolBtn.addEventListener("click", () => {
-    lineToolActive = !lineToolActive;
-    if (lineToolActive) {
-      eraseToolActive = false;
-      if (eraseToolBtn) eraseToolBtn.classList.remove("active");
-      linePoints = [];
-      personsOnLine.clear();
-      overlay.style.cursor = "crosshair";
-      lineToolBtn.classList.add("active");
-    } else {
-      lineToolBtn.classList.remove("active");
-      overlay.style.cursor = "default";
-    }
-  });
+  if (lineToolBtn) {
+    lineToolBtn.addEventListener("click", () => {
+      lineToolActive = !lineToolActive;
+      if (lineToolActive) {
+        eraseToolActive = false;
+        if (eraseToolBtn) eraseToolBtn.classList.remove("active");
+        linePoints = [];
+        const tool = getActiveTool();
+        if (tool) {
+          tool.personsOnLine.clear();
+        }
+        overlay.style.cursor = "crosshair";
+        lineToolBtn.classList.add("active");
+      } else {
+        lineToolBtn.classList.remove("active");
+        overlay.style.cursor = "default";
+      }
+    });
+  }
 
   if (eraseToolBtn) {
     eraseToolBtn.addEventListener("click", () => {
       eraseToolActive = !eraseToolActive;
-      hoveredLineIndex = -1;
+      hoveredLine.index = -1;
+      hoveredLine.toolId = null;
       if (eraseToolActive) {
         lineToolActive = false;
         linePoints = [];
-        lineToolBtn.classList.remove("active");
+        if (lineToolBtn) lineToolBtn.classList.remove("active");
         overlay.style.cursor = "pointer";
         eraseToolBtn.classList.add("active");
       } else {
@@ -161,10 +199,14 @@ function setupLineTool() {
     if (lineToolActive) {
       handleLineToolPointer(evt);
     } else if (eraseToolActive) {
-      if (hoveredLineIndex >= 0 && hoveredLineIndex < lineSegments.length) {
-        lineSegments.splice(hoveredLineIndex, 1);
-        hoveredLineIndex = -1;
-        personsOnLine.clear();
+      if (hoveredLine.index >= 0 && hoveredLine.index < lineSegments.length) {
+        const removed = lineSegments.splice(hoveredLine.index, 1)[0];
+        hoveredLine.index = -1;
+        hoveredLine.toolId = null;
+        const tool = lineTools.find((t) => t.id === removed.toolId);
+        if (tool) {
+          tool.personsOnLine.clear();
+        }
       }
     }
   });
@@ -183,8 +225,9 @@ function setupLineTool() {
 
   overlay.addEventListener("mousemove", (evt) => {
     if (!eraseToolActive || lineSegments.length === 0) {
-      if (hoveredLineIndex !== -1) {
-        hoveredLineIndex = -1;
+      if (hoveredLine.index !== -1) {
+        hoveredLine.index = -1;
+        hoveredLine.toolId = null;
       }
       return;
     }
@@ -194,6 +237,7 @@ function setupLineTool() {
     const { x, y } = point;
     let nearestIndex = -1;
     let nearestDist = Infinity;
+
     for (let i = 0; i < lineSegments.length; i++) {
       const seg = lineSegments[i];
       const dist = pointToSegmentDistance(
@@ -212,9 +256,11 @@ function setupLineTool() {
 
     const threshold = 20;
     if (nearestDist <= threshold) {
-      hoveredLineIndex = nearestIndex;
+      hoveredLine.index = nearestIndex;
+      hoveredLine.toolId = lineSegments[nearestIndex].toolId;
     } else {
-      hoveredLineIndex = -1;
+      hoveredLine.index = -1;
+      hoveredLine.toolId = null;
     }
   });
 }
@@ -248,12 +294,17 @@ function pointToSegmentDistance(px, py, x1, y1, x2, y2) {
 function drawLinesIfAny() {
   if (lineSegments && lineSegments.length > 0) {
     lineSegments.forEach((segment, index) => {
-      const { p1, p2 } = segment;
+      const { p1, p2, toolId } = segment;
       ctx.beginPath();
       ctx.moveTo(p1.x, p1.y);
       ctx.lineTo(p2.x, p2.y);
       ctx.lineWidth = lineWidth;
-      if (eraseToolActive && index === hoveredLineIndex) {
+
+      if (
+        eraseToolActive &&
+        index === hoveredLine.index &&
+        hoveredLine.toolId === toolId
+      ) {
         ctx.strokeStyle = "rgba(255, 80, 80, 0.7)";
       } else {
         ctx.strokeStyle = "rgba(0, 180, 255, 0.9)";
@@ -284,14 +335,12 @@ function drawCenters(predictions) {
 
   const videoWidth = video.videoWidth;
   const videoHeight = video.videoHeight;
-
   if (!videoWidth || !videoHeight) return;
 
   const dpr = window.devicePixelRatio || 1;
   const nowTime = performance.now();
 
   const personPredictions = predictions.filter((p) => p.class === "person");
-  const currentlyOnLine = new Set();
 
   // Build current centers
   const current = personPredictions.map((p) => {
@@ -309,8 +358,6 @@ function drawCenters(predictions) {
 
     idRegions.forEach((region, id) => {
       if (usedIds.has(id)) return;
-
-      // Only consider regions seen within the configured purple duration
       if (nowTime - region.lastSeen > purpleRegionDurationMs) return;
 
       const halfW = region.width / 2;
@@ -328,7 +375,6 @@ function drawCenters(predictions) {
     });
 
     if (bestId == null) {
-      // Prefer reusing the lowest freed ID first, then allocate a new one
       if (freeIds.length > 0) {
         let minIndex = 0;
         let minValue = freeIds[0];
@@ -352,7 +398,13 @@ function drawCenters(predictions) {
   // Prepare new regions for this frame
   const newIdRegions = new Map();
 
-  // Now draw everything using the stabilized IDs
+  // For tracking current "on line" status per tool
+  const newCurrentlyOnLineByTool = new Map();
+  lineTools.forEach((tool) => {
+    newCurrentlyOnLineByTool.set(tool.id, new Set());
+  });
+
+  // Draw per-person items and handle counting
   current.forEach((c) => {
     const { x: centerX, y: centerY, id } = c;
 
@@ -369,22 +421,23 @@ function drawCenters(predictions) {
       lastSeen: nowTime
     });
 
-    // Draw "no count" area if this ID has a last counted position (blue square)
-    const lastInfo = lastCountInfoById.get(id);
-    if (lastInfo) {
-      if (nowTime - lastInfo.createdAt <= detectionDurationMs) {
-        const { x: lx, y: ly, areaSize } = lastInfo;
-        const half = areaSize / 2;
-        ctx.beginPath();
-        ctx.lineWidth = 2 * dpr;
-        ctx.strokeStyle = "rgba(80, 160, 255, 0.9)";
-        ctx.rect(lx - half, ly - half, areaSize, areaSize);
-        ctx.stroke();
-      } else {
-        // Expired "no count" area: remove it
-        lastCountInfoById.delete(id);
+    // Draw "no count" areas for this ID for each tool (blue squares)
+    lineTools.forEach((tool) => {
+      const lastInfo = tool.lastCountInfoById.get(id);
+      if (lastInfo) {
+        if (nowTime - lastInfo.createdAt <= detectionDurationMs) {
+          const { x: lx, y: ly, areaSize } = lastInfo;
+          const half = areaSize / 2;
+          ctx.beginPath();
+          ctx.lineWidth = 2 * dpr;
+          ctx.strokeStyle = "rgba(80, 160, 255, 0.9)";
+          ctx.rect(lx - half, ly - half, areaSize, areaSize);
+          ctx.stroke();
+        } else {
+          tool.lastCountInfoById.delete(id);
+        }
       }
-    }
+    });
 
     // Draw purple rectangle for ID region around the dot
     ctx.beginPath();
@@ -398,71 +451,73 @@ function drawCenters(predictions) {
     );
     ctx.stroke();
 
-    // Check line crossing
-    const key = `${Math.round(centerX)}:${Math.round(centerY)}`;
-    let nearLine = false;
+    // Determine which tools this person is near a line for
+    const nearToolIds = new Set();
     if (lineSegments && lineSegments.length > 0) {
       const threshold = radius * 1.4;
       for (let i = 0; i < lineSegments.length; i++) {
-        const { p1, p2 } = lineSegments[i];
+        const seg = lineSegments[i];
         const dist = pointToSegmentDistance(
           centerX,
           centerY,
-          p1.x,
-          p1.y,
-          p2.x,
-          p2.y
+          seg.p1.x,
+          seg.p1.y,
+          seg.p2.x,
+          seg.p2.y
         );
         if (dist <= threshold) {
-          nearLine = true;
-          break;
+          nearToolIds.add(seg.toolId);
         }
       }
     }
 
-    if (nearLine) {
-      currentlyOnLine.add(key);
-      if (!personsOnLine.has(key)) {
-        const now = nowTime;
-        const lastTime = lastCountTimeById.get(id) || 0;
+    // Counting per tool
+    lineTools.forEach((tool) => {
+      const presenceKey = `${id}:${tool.id}`;
+      const currentlySet = newCurrentlyOnLineByTool.get(tool.id);
 
-        // Check minimum movement from the last counted position
-        const lastInfoForMove = lastCountInfoById.get(id);
-        let movedEnough = true;
-        if (
-          lastInfoForMove &&
-          nowTime - lastInfoForMove.createdAt <= detectionDurationMs
-        ) {
-          const dx = centerX - lastInfoForMove.x;
-          const dy = centerY - lastInfoForMove.y;
-          const distSq = dx * dx + dy * dy;
-          if (distSq < lastInfoForMove.minMove * lastInfoForMove.minMove) {
-            movedEnough = false;
+      if (nearToolIds.has(tool.id)) {
+        currentlySet.add(presenceKey);
+        if (!tool.personsOnLine.has(presenceKey)) {
+          const now = nowTime;
+          const lastTime = tool.lastCountTimeById.get(id) || 0;
+
+          let movedEnough = true;
+          const lastInfoForMove = tool.lastCountInfoById.get(id);
+          if (
+            lastInfoForMove &&
+            nowTime - lastInfoForMove.createdAt <= detectionDurationMs
+          ) {
+            const dx = centerX - lastInfoForMove.x;
+            const dy = centerY - lastInfoForMove.y;
+            const distSq = dx * dx + dy * dy;
+            if (distSq < lastInfoForMove.minMove * lastInfoForMove.minMove) {
+              movedEnough = false;
+            }
+          }
+
+          if (now - lastTime >= lineCooldownMs && movedEnough) {
+            tool.personsOnLine.add(presenceKey);
+            tool.crossings += 1;
+            tool.lastCountTimeById.set(id, now);
+
+            const areaSize = radius * detectionSquareMultiplier;
+            const minMove = radius * 2;
+            tool.lastCountInfoById.set(id, {
+              x: centerX,
+              y: centerY,
+              minMove,
+              areaSize,
+              createdAt: now
+            });
+
+            renderCounters();
           }
         }
-
-        if (now - lastTime >= lineCooldownMs && movedEnough) {
-          personsOnLine.add(key);
-          crossings += 1;
-          lastCountTimeById.set(id, now);
-
-          // Store last counted position and "no count" area size
-          const areaSize = radius * detectionSquareMultiplier;
-          const minMove = radius * 2;
-          lastCountInfoById.set(id, {
-            x: centerX,
-            y: centerY,
-            minMove,
-            areaSize,
-            createdAt: now
-          });
-
-          updateCounterDisplay();
-        }
       }
-    }
+    });
 
-    // Dot
+    // Draw the dot
     ctx.beginPath();
     ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
     ctx.fillStyle = "rgba(0, 220, 80, 0.85)";
@@ -489,7 +544,7 @@ function drawCenters(predictions) {
     ctx.fillText(label, labelX, labelY);
   });
 
-  // Draw lingering purple regions for up to the configured duration after last seen
+  // Draw lingering purple regions
   idRegions.forEach((region, id) => {
     if (newIdRegions.has(id)) return;
     if (nowTime - region.lastSeen > purpleRegionDurationMs) return;
@@ -504,7 +559,7 @@ function drawCenters(predictions) {
     ctx.stroke();
   });
 
-  // Any regions that have fully expired (no longer drawn) release their IDs back to the pool
+  // Release IDs whose regions expired
   idRegions.forEach((region, id) => {
     if (newIdRegions.has(id)) return;
     if (nowTime - region.lastSeen <= purpleRegionDurationMs) return;
@@ -513,17 +568,20 @@ function drawCenters(predictions) {
     }
   });
 
-  // Remove persons that are no longer on the line
-  personsOnLine.forEach((key) => {
-    if (!currentlyOnLine.has(key)) {
-      personsOnLine.delete(key);
-    }
+  // Update personsOnLine sets based on current frame
+  lineTools.forEach((tool) => {
+    const currentlySet = newCurrentlyOnLineByTool.get(tool.id);
+    const toRemove = [];
+    tool.personsOnLine.forEach((key) => {
+      if (!currentlySet.has(key)) {
+        toRemove.push(key);
+      }
+    });
+    toRemove.forEach((key) => tool.personsOnLine.delete(key));
   });
 
-  // Update regions for next frame
   idRegions = newIdRegions;
 
-  // Draw lines on top
   drawLinesIfAny();
 }
 
@@ -543,13 +601,68 @@ async function detectFrame() {
   requestAnimationFrame(detectFrame);
 }
 
+function setupLineToolManagement() {
+  // Initial tool
+  lineTools.push({
+    id: 1,
+    crossings: 0,
+    personsOnLine: new Set(),
+    lastCountTimeById: new Map(),
+    lastCountInfoById: new Map()
+  });
+  activeToolId = 1;
+  updateLineToolButtonLabel();
+  renderCounters();
+
+  if (newLineToolBtn) {
+    newLineToolBtn.addEventListener("click", () => {
+      const newId = lineTools.length + 1;
+      lineTools.push({
+        id: newId,
+        crossings: 0,
+        personsOnLine: new Set(),
+        lastCountTimeById: new Map(),
+        lastCountInfoById: new Map()
+      });
+      activeToolId = newId;
+      lineToolActive = false;
+      if (lineToolBtn) lineToolBtn.classList.remove("active");
+      overlay.style.cursor = "default";
+      updateLineToolButtonLabel();
+      renderCounters();
+    });
+  }
+
+  if (deleteLineToolBtn) {
+    deleteLineToolBtn.addEventListener("click", () => {
+      if (lineTools.length <= 1) {
+        return; // always keep at least one line tool
+      }
+      const removed = lineTools.pop();
+      // Remove all segments belonging to this tool
+      lineSegments = lineSegments.filter((seg) => seg.toolId !== removed.id);
+      hoveredLine.index = -1;
+      hoveredLine.toolId = null;
+
+      // Switch active tool to the last remaining
+      const lastTool = lineTools[lineTools.length - 1];
+      activeToolId = lastTool.id;
+      lineToolActive = false;
+      if (lineToolBtn) lineToolBtn.classList.remove("active");
+      overlay.style.cursor = "default";
+      updateLineToolButtonLabel();
+      renderCounters();
+    });
+  }
+}
+
 async function main() {
   await setupCamera();
   await tf.ready();
   await loadModel();
 
+  setupLineToolManagement();
   setupLineTool();
-  updateCounterDisplay();
 
   // Hook up slider controls
   const purpleSizeInput = document.getElementById("purple-size");
@@ -661,19 +774,24 @@ async function main() {
 
   if (resetCounterBtn) {
     resetCounterBtn.addEventListener("click", () => {
-      crossings = 0;
-      personsOnLine.clear();
-      lastCountTimeById.clear();
-      lastCountInfoById.clear();
-      updateCounterDisplay();
+      lineTools.forEach((tool) => {
+        tool.crossings = 0;
+        tool.personsOnLine.clear();
+        tool.lastCountTimeById.clear();
+        tool.lastCountInfoById.clear();
+      });
+      renderCounters();
     });
   }
 
   if (deleteLinesBtn) {
     deleteLinesBtn.addEventListener("click", () => {
       lineSegments = [];
-      hoveredLineIndex = -1;
-      personsOnLine.clear();
+      hoveredLine.index = -1;
+      hoveredLine.toolId = null;
+      lineTools.forEach((tool) => {
+        tool.personsOnLine.clear();
+      });
     });
   }
 
