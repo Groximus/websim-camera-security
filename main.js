@@ -20,6 +20,7 @@ let lastCountTimeById = new Map();
 let lastCountInfoById = new Map(); // id -> { x, y, minMove, areaSize }
 let idRegions = new Map(); // id -> { x, y, width, height, lastSeen }
 let nextPersonId = 1;
+let freeIds = []; // pool of reusable IDs whose purple regions have expired
 
 // UI-controlled sizing parameters
 let purpleSizeMultiplier = 4; // controls purple rectangle size
@@ -224,7 +225,12 @@ function drawCenters(predictions) {
     });
 
     if (bestId == null) {
-      bestId = nextPersonId++;
+      // Prefer reusing freed IDs first, then allocate a new one
+      if (freeIds.length > 0) {
+        bestId = freeIds.shift();
+      } else {
+        bestId = nextPersonId++;
+      }
     }
 
     usedIds.add(bestId);
@@ -372,6 +378,15 @@ function drawCenters(predictions) {
     ctx.strokeStyle = "rgba(180, 80, 255, 0.5)";
     ctx.rect(x - width / 2, y - height / 2, width, height);
     ctx.stroke();
+  });
+
+  // Any regions that have fully expired (no longer drawn) release their IDs back to the pool
+  idRegions.forEach((region, id) => {
+    if (newIdRegions.has(id)) return;
+    if (nowTime - region.lastSeen <= 5000) return;
+    if (!freeIds.includes(id)) {
+      freeIds.push(id);
+    }
   });
 
   // Remove persons that are no longer on the line
