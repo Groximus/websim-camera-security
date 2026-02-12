@@ -18,7 +18,8 @@ let crossings = 0;
 let personsOnLine = new Set();
 let lastCountTimeById = new Map();
 let lastCountInfoById = new Map(); // id -> { x, y, minMove, areaSize }
-let previousDetections = []; // [{ id, x, y }]
+let previousDetections = []; // [{ id, x, y, rect }]
+let nextPersonId = 1;
 
 async function setupCamera() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -181,96 +182,57 @@ function drawCenters(predictions) {
   const personPredictions = predictions.filter((p) => p.class === "person");
   const currentlyOnLine = new Set();
 
-  // Build current centers
-  const current = personPredictions.map((p) => {
+  const updatedDetections = [];
+
+  personPredictions.forEach((p) => {
     const [x, y, width, height] = p.bbox;
     const centerX = x + width / 2;
     const centerY = y + height / 2;
-    return { prediction: p, x: centerX, y: centerY, id: null };
-  });
 
-  // Assign IDs by proximity to previousDetections
-  if (previousDetections.length === 0) {
-    current.forEach((c, i) => {
-      c.id = i + 1;
-    });
-  } else {
-    const usedPrev = new Set();
+    let bestMatch = null;
+    let bestDistSq = Infinity;
 
-    // Greedy nearest-neighbor matching
-    current.forEach((c) => {
-      let bestIdx = -1;
-      let bestDistSq = Infinity;
-      previousDetections.forEach((prev, idx) => {
-        if (usedPrev.has(idx)) return;
-        const dx = c.x - prev.x;
-        const dy = c.y - prev.y;
+    previousDetections.forEach((prev) => {
+      const r = prev.rect;
+      if (
+        centerX >= r.x &&
+        centerX <= r.x + r.width &&
+        centerY >= r.y &&
+        centerY <= r.y + r.height
+      ) {
+        const dx = centerX - prev.x;
+        const dy = centerY - prev.y;
         const distSq = dx * dx + dy * dy;
         if (distSq < bestDistSq) {
           bestDistSq = distSq;
-          bestIdx = idx;
+          bestMatch = prev;
         }
-      });
-      if (bestIdx >= 0) {
-        usedPrev.add(bestIdx);
-        c.id = previousDetections[bestIdx].id;
       }
     });
 
-    // Any remaining without id get new ids after the max previous id
-    let maxPrevId =
-      previousDetections.length > 0
-        ? Math.max(...previousDetections.map((p) => p.id))
-        : 0;
-    current.forEach((c) => {
-      if (c.id == null) {
-        maxPrevId += 1;
-        c.id = maxPrevId;
-      }
+    let id;
+    if (bestMatch) {
+      id = bestMatch.id;
+    } else {
+      id = nextPersonId++;
+    }
+
+    const rect = { x, y, width, height };
+
+    updatedDetections.push({
+      id,
+      x: centerX,
+      y: centerY,
+      rect
     });
-  }
-
-  // Normalize IDs so they are 1..N for the number of persons this frame
-  const uniqueIds = Array.from(new Set(current.map((c) => c.id))).sort(
-    (a, b) => a - b
-  );
-  const idRemap = new Map();
-  uniqueIds.forEach((oldId, idx) => {
-    idRemap.set(oldId, idx + 1);
-  });
-  current.forEach((c) => {
-    c.id = idRemap.get(c.id);
   });
 
-  // Remap cooldown / no-count info maps to new IDs
-  const newLastCountTimeById = new Map();
-  lastCountTimeById.forEach((value, oldId) => {
-    const newId = idRemap.get(oldId);
-    if (newId != null) {
-      newLastCountTimeById.set(newId, value);
-    }
-  });
-  lastCountTimeById = newLastCountTimeById;
-
-  const newLastCountInfoById = new Map();
-  lastCountInfoById.forEach((value, oldId) => {
-    const newId = idRemap.get(oldId);
-    if (newId != null) {
-      newLastCountInfoById.set(newId, value);
-    }
-  });
-  lastCountInfoById = newLastCountInfoById;
-
-  // Update previousDetections for next frame
-  previousDetections = current.map((c) => ({
-    id: c.id,
-    x: c.x,
-    y: c.y
-  }));
+  previousDetections = updatedDetections;
+  const current = updatedDetections;
 
   // Now draw everything using the stabilized IDs
   current.forEach((c) => {
-    const { x: centerX, y: centerY, id } = c;
+    const { x: centerX, y: centerY, id, rect } = c;
 
     const radius =
       (Math.max(videoWidth, videoHeight) * 0.0025 + 1) * dpr * 3.5;
@@ -284,6 +246,15 @@ function drawCenters(predictions) {
       ctx.lineWidth = 2 * dpr;
       ctx.strokeStyle = "rgba(80, 160, 255, 0.9)";
       ctx.rect(lx - half, ly - half, areaSize, areaSize);
+      ctx.stroke();
+    }
+
+    // Purple tracking rectangle for this detection area
+    if (rect) {
+      ctx.beginPath();
+      ctx.lineWidth = 2 * dpr;
+      ctx.strokeStyle = "rgba(180, 80, 255, 0.9)";
+      ctx.rect(rect.x, rect.y, rect.width, rect.height);
       ctx.stroke();
     }
 
