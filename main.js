@@ -16,6 +16,7 @@ let linePoints = [];
 let lineSegment = null; // { p1: {x,y}, p2: {x,y} }
 let crossings = 0;
 let personsOnLine = new Set();
+let lastCountTimeById = new Map();
 
 async function setupCamera() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -209,9 +210,14 @@ function drawCenters(predictions) {
     if (nearLine) {
       currentlyOnLine.add(key);
       if (!personsOnLine.has(key)) {
-        personsOnLine.add(key);
-        crossings += 1;
-        updateCounterDisplay();
+        const now = performance.now();
+        const lastTime = lastCountTimeById.get(id) || 0;
+        if (now - lastTime >= 2000) {
+          personsOnLine.add(key);
+          crossings += 1;
+          lastCountTimeById.set(id, now);
+          updateCounterDisplay();
+        }
       }
     }
 
