@@ -110,6 +110,8 @@ function getActiveTool() {
 
 function setActiveTool(toolId) {
   activeToolId = toolId;
+
+  // Update active state of the small tool selector buttons
   toolButtons.forEach((btn, id) => {
     if (id === toolId) {
       btn.classList.add("active-tool");
@@ -117,6 +119,11 @@ function setActiveTool(toolId) {
       btn.classList.remove("active-tool");
     }
   });
+
+  // Update the main line tool button label to match the selected tool
+  if (lineToolBtn) {
+    lineToolBtn.textContent = `Line tool ${toolId}`;
+  }
 }
 
 function createToolButton(tool) {
