@@ -17,7 +17,9 @@ let lineSegment = null; // { p1: {x,y}, p2: {x,y} }
 let crossings = 0;
 let personsOnLine = new Set();
 let lastCountTimeById = new Map();
-let lastCountInfoById = new Map(); // id -> { x, y, minMove, areaSize }
+let lastCountInfoById = new Map(); // id -> { x, y, minMove, areaSize, createdAt }
+
+const NO_COUNT_AREA_DURATION = 3000; // ms the blue "no count" square stays active
 let idRegions = new Map(); // id -> { x, y, width, height, lastSeen }
 let nextPersonId = 1;
 let freeIds = []; // pool of reusable IDs whose purple regions have expired
@@ -269,13 +271,18 @@ function drawCenters(predictions) {
     // Draw "no count" area if this ID has a last counted position (blue square)
     const lastInfo = lastCountInfoById.get(id);
     if (lastInfo) {
-      const { x: lx, y: ly, areaSize } = lastInfo;
-      const half = areaSize / 2;
-      ctx.beginPath();
-      ctx.lineWidth = 2 * dpr;
-      ctx.strokeStyle = "rgba(80, 160, 255, 0.9)";
-      ctx.rect(lx - half, ly - half, areaSize, areaSize);
-      ctx.stroke();
+      if (nowTime - lastInfo.createdAt <= NO_COUNT_AREA_DURATION) {
+        const { x: lx, y: ly, areaSize } = lastInfo;
+        const half = areaSize / 2;
+        ctx.beginPath();
+        ctx.lineWidth = 2 * dpr;
+        ctx.strokeStyle = "rgba(80, 160, 255, 0.9)";
+        ctx.rect(lx - half, ly - half, areaSize, areaSize);
+        ctx.stroke();
+      } else {
+        // Expired "no count" area: remove it
+        lastCountInfoById.delete(id);
+      }
     }
 
     // Draw purple rectangle for ID region around the dot
@@ -318,7 +325,10 @@ function drawCenters(predictions) {
         // Check minimum movement from the last counted position
         const lastInfoForMove = lastCountInfoById.get(id);
         let movedEnough = true;
-        if (lastInfoForMove) {
+        if (
+          lastInfoForMove &&
+          nowTime - lastInfoForMove.createdAt <= NO_COUNT_AREA_DURATION
+        ) {
           const dx = centerX - lastInfoForMove.x;
           const dy = centerY - lastInfoForMove.y;
           const distSq = dx * dx + dy * dy;
@@ -339,7 +349,8 @@ function drawCenters(predictions) {
             x: centerX,
             y: centerY,
             minMove,
-            areaSize
+            areaSize,
+            createdAt: now
           });
 
           updateCounterDisplay();
