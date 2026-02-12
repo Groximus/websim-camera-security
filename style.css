@@ -75,6 +75,15 @@ body {
   background: rgba(0, 200, 120, 0.95);
 }
 
+#top-buttons button.line-tool-selector {
+  background: rgba(20, 20, 20, 0.95);
+  font-weight: 500;
+}
+
+#top-buttons button.line-tool-selector.active-tool {
+  background: rgba(50, 50, 50, 0.95);
+}
+
 #counter {
   position: absolute;
   bottom: 8px;

@@ -6,6 +6,7 @@ const overlay = document.getElementById("overlay");
 const ctx = overlay.getContext("2d", { willReadFrequently: false });
 const lineToolBtn = document.getElementById("line-tool-btn");
 const eraseToolBtn = document.getElementById("erase-tool-btn");
+const topButtons = document.getElementById("top-buttons");
 const counterContainerEl = document.getElementById("counter");
 const newLineToolBtn = document.getElementById("new-line-tool-btn");
 const deleteLineToolBtn = document.getElementById("delete-line-tool-btn");
@@ -14,14 +15,24 @@ let model = null;
 let stream = null;
 let running = false;
 
-// Line tools and line placement
-const lineTools = []; // { id, crossings, personsOnLine, lastCountTimeById, lastCountInfoById }
+ // Line tools and line placement
+const lineTools = []; // { id, color, crossings, personsOnLine, lastCountTimeById, lastCountInfoById }
 let activeToolId = 1;
 let lineToolActive = false;
 let eraseToolActive = false;
 let linePoints = [];
 let lineSegments = []; // array of { p1: {x,y}, p2: {x,y}, toolId }
 let hoveredLine = { index: -1, toolId: null };
+const toolButtons = new Map();
+const toolColors = [
+  "#00B4FF",
+  "#FFB400",
+  "#FF4080",
+  "#40FF80",
+  "#FF7040",
+  "#A040FF",
+  "#40E0D0"
+];
 
 // ID / tracking
 let personsOnLineGlobalKeyCounter = 0;
@@ -87,18 +98,47 @@ function renderCounters() {
     return;
   }
   const parts = lineTools.map(
-    (tool) => `Count ${tool.id}: ${tool.crossings}`
+    (tool) =>
+      `<span style="color:${tool.color}">Count ${tool.id}: ${tool.crossings}</span>`
   );
-  counterContainerEl.textContent = parts.join("   ");
+  counterContainerEl.innerHTML = parts.join("&nbsp;&nbsp;&nbsp;");
 }
 
 function getActiveTool() {
   return lineTools.find((t) => t.id === activeToolId) || lineTools[0];
 }
 
-function updateLineToolButtonLabel() {
-  if (!lineToolBtn) return;
-  lineToolBtn.textContent = `Line tool ${activeToolId}`;
+function setActiveTool(toolId) {
+  activeToolId = toolId;
+  toolButtons.forEach((btn, id) => {
+    if (id === toolId) {
+      btn.classList.add("active-tool");
+    } else {
+      btn.classList.remove("active-tool");
+    }
+  });
+}
+
+function createToolButton(tool) {
+  if (!topButtons) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = `Tool ${tool.id}`;
+  btn.classList.add("line-tool-selector");
+  btn.style.borderBottom = `3px solid ${tool.color}`;
+  btn.style.color = tool.color;
+  topButtons.appendChild(btn);
+  toolButtons.set(tool.id, btn);
+
+  btn.addEventListener("click", () => {
+    setActiveTool(tool.id);
+    // turning off drawing/erase modes when switching tools keeps it simple
+    lineToolActive = false;
+    eraseToolActive = false;
+    if (lineToolBtn) lineToolBtn.classList.remove("active");
+    if (eraseToolBtn) eraseToolBtn.classList.remove("active");
+    overlay.style.cursor = "default";
+  });
 }
 
 function getCanvasCoordinates(evt) {
@@ -298,6 +338,9 @@ function drawLinesIfAny() {
       ctx.lineTo(p2.x, p2.y);
       ctx.lineWidth = lineWidth;
 
+      const tool = lineTools.find((t) => t.id === toolId);
+      const baseColor = tool ? tool.color : "#00B4FF";
+
       if (
         eraseToolActive &&
         index === hoveredLine.index &&
@@ -305,7 +348,7 @@ function drawLinesIfAny() {
       ) {
         ctx.strokeStyle = "rgba(255, 80, 80, 0.7)";
       } else {
-        ctx.strokeStyle = "rgba(0, 180, 255, 0.9)";
+        ctx.strokeStyle = baseColor;
       }
       ctx.stroke();
     });
@@ -601,32 +644,38 @@ async function detectFrame() {
 
 function setupLineToolManagement() {
   // Initial tool
-  lineTools.push({
+  const firstColor = toolColors[0 % toolColors.length];
+  const firstTool = {
     id: 1,
+    color: firstColor,
     crossings: 0,
     personsOnLine: new Set(),
     lastCountTimeById: new Map(),
     lastCountInfoById: new Map()
-  });
-  activeToolId = 1;
-  updateLineToolButtonLabel();
+  };
+  lineTools.push(firstTool);
+  createToolButton(firstTool);
+  setActiveTool(1);
   renderCounters();
 
   if (newLineToolBtn) {
     newLineToolBtn.addEventListener("click", () => {
       const newId = lineTools.length + 1;
-      lineTools.push({
+      const color = toolColors[(newId - 1) % toolColors.length];
+      const tool = {
         id: newId,
+        color,
         crossings: 0,
         personsOnLine: new Set(),
         lastCountTimeById: new Map(),
         lastCountInfoById: new Map()
-      });
-      activeToolId = newId;
+      };
+      lineTools.push(tool);
+      createToolButton(tool);
+      setActiveTool(newId);
       lineToolActive = false;
       if (lineToolBtn) lineToolBtn.classList.remove("active");
       overlay.style.cursor = "default";
-      updateLineToolButtonLabel();
       renderCounters();
     });
   }
@@ -642,13 +691,19 @@ function setupLineToolManagement() {
       hoveredLine.index = -1;
       hoveredLine.toolId = null;
 
+      // Remove its button
+      const btn = toolButtons.get(removed.id);
+      if (btn && btn.parentNode) {
+        btn.parentNode.removeChild(btn);
+      }
+      toolButtons.delete(removed.id);
+
       // Switch active tool to the last remaining
       const lastTool = lineTools[lineTools.length - 1];
-      activeToolId = lastTool.id;
+      setActiveTool(lastTool.id);
       lineToolActive = false;
       if (lineToolBtn) lineToolBtn.classList.remove("active");
       overlay.style.cursor = "default";
-      updateLineToolButtonLabel();
       renderCounters();
     });
   }
