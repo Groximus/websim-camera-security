@@ -17,6 +17,7 @@ let lineSegment = null; // { p1: {x,y}, p2: {x,y} }
 let crossings = 0;
 let personsOnLine = new Set();
 let lastCountTimeById = new Map();
+let lastCountInfoById = new Map(); // id -> { x, y, minMove, areaSize }
 
 async function setupCamera() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -188,6 +189,18 @@ function drawCenters(predictions) {
     const radius =
       (Math.max(videoWidth, videoHeight) * 0.0025 + 1) * dpr * 3.5;
 
+    // Draw "no count" area if this ID has a last counted position
+    const lastInfo = lastCountInfoById.get(id);
+    if (lastInfo) {
+      const { x: lx, y: ly, areaSize } = lastInfo;
+      const half = areaSize / 2;
+      ctx.beginPath();
+      ctx.lineWidth = 2 * dpr;
+      ctx.strokeStyle = "rgba(80, 160, 255, 0.9)";
+      ctx.rect(lx - half, ly - half, areaSize, areaSize);
+      ctx.stroke();
+    }
+
     // Check line crossing
     const key = `${Math.round(centerX)}:${Math.round(centerY)}`;
     let nearLine = false;
@@ -212,10 +225,34 @@ function drawCenters(predictions) {
       if (!personsOnLine.has(key)) {
         const now = performance.now();
         const lastTime = lastCountTimeById.get(id) || 0;
-        if (now - lastTime >= 2000) {
+
+        // Check minimum movement from the last counted position
+        const lastInfoForMove = lastCountInfoById.get(id);
+        let movedEnough = true;
+        if (lastInfoForMove) {
+          const dx = centerX - lastInfoForMove.x;
+          const dy = centerY - lastInfoForMove.y;
+          const distSq = dx * dx + dy * dy;
+          if (distSq < lastInfoForMove.minMove * lastInfoForMove.minMove) {
+            movedEnough = false;
+          }
+        }
+
+        if (now - lastTime >= 2000 && movedEnough) {
           personsOnLine.add(key);
           crossings += 1;
           lastCountTimeById.set(id, now);
+
+          // Store last counted position and "no count" area size
+          const areaSize = radius * 4;
+          const minMove = radius * 2;
+          lastCountInfoById.set(id, {
+            x: centerX,
+            y: centerY,
+            minMove,
+            areaSize
+          });
+
           updateCounterDisplay();
         }
       }
