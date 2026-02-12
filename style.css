@@ -174,3 +174,26 @@ body {
 .control-buttons button:active {
   background: rgba(80, 80, 80, 0.95);
 }
+
+#camera-controls {
+  width: 100%;
+  max-width: 800px;
+  padding: 0 10px 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+#camera-controls button {
+  padding: 6px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: none;
+  background: rgba(40, 40, 40, 0.95);
+  color: #fff;
+  cursor: pointer;
+}
+
+#camera-controls button.active {
+  background: rgba(0, 200, 120, 0.95);
+}

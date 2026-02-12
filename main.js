@@ -10,10 +10,13 @@ const topButtons = document.getElementById("top-buttons");
 const counterContainerEl = document.getElementById("counter");
 const newLineToolBtn = document.getElementById("new-line-tool-btn");
 const deleteLineToolBtn = document.getElementById("delete-line-tool-btn");
+const deviceCameraBtn = document.getElementById("device-camera-btn");
+const youtubeLiveBtn = document.getElementById("youtube-live-btn");
 
 let model = null;
 let stream = null;
 let running = false;
+let currentSource = "device"; // "device" | "youtube"
 
  // Line tools and line placement
 const lineTools = []; // { id, color, crossings, personsOnLine, lastCountTimeById, lastCountInfoById }
@@ -45,14 +48,26 @@ let detectionDurationMs = 3000; // ms the blue "no count" square stays active
 let purpleRegionDurationMs = 5000; // ms the purple ID region stays after last seen
 let lineCooldownMs = 2000; // ms cooldown between counts per ID
 
- // UI-controlled sizing parameters
+// UI-controlled sizing parameters
 let purpleSizeMultiplier = 4; // controls purple rectangle size
 let lineWidth = 12; // controls main line width
 let dotSizeMultiplier = 3.5; // controls dot radius scaling
 let detectionSquareMultiplier = 4; // controls blue "no count" square size
 
-// Person wholeness: 0 = allow small partial persons, 1 = require nearly full-height persons
-let wholenessLevel = 0.3;
+function stopCurrentStream() {
+  if (stream) {
+    try {
+      stream.getTracks().forEach((t) => t.stop());
+    } catch (e) {
+      console.error("Error stopping stream:", e);
+    }
+    stream = null;
+  }
+  if (video) {
+    video.srcObject = null;
+    video.removeAttribute("src");
+  }
+}
 
 async function setupCamera() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -61,6 +76,7 @@ async function setupCamera() {
   }
 
   try {
+    stopCurrentStream();
     stream = await navigator.mediaDevices.getUserMedia({
       video: {
         facingMode: "environment",
@@ -719,6 +735,36 @@ function setupLineToolManagement() {
   }
 }
 
+async function setSource(source) {
+  if (source === currentSource) return;
+
+  currentSource = source;
+
+  if (source === "device") {
+    await setupCamera();
+  } else if (source === "youtube") {
+    // Note: Due to browser security and YouTube restrictions, we cannot
+    // directly process YouTube Live video frames with TensorFlow.js here.
+    // We keep the existing camera pipeline intact and inform the user.
+    stopCurrentStream();
+    if (video) {
+      video.poster = "";
+      video.srcObject = null;
+      video.removeAttribute("src");
+    }
+    alert(
+      "YouTube Live video cannot be processed directly in this browser because of YouTube and browser security restrictions.\nThe device camera remains the only source for live detection."
+    );
+    // Revert back to device camera for continued processing
+    currentSource = "device";
+    await setupCamera();
+    if (deviceCameraBtn && youtubeLiveBtn) {
+      deviceCameraBtn.classList.add("active");
+      youtubeLiveBtn.classList.remove("active");
+    }
+  }
+}
+
 async function main() {
   await setupCamera();
   await tf.ready();
@@ -855,6 +901,20 @@ async function main() {
       lineTools.forEach((tool) => {
         tool.personsOnLine.clear();
       });
+    });
+  }
+
+  if (deviceCameraBtn && youtubeLiveBtn) {
+    deviceCameraBtn.addEventListener("click", async () => {
+      deviceCameraBtn.classList.add("active");
+      youtubeLiveBtn.classList.remove("active");
+      await setSource("device");
+    });
+
+    youtubeLiveBtn.addEventListener("click", async () => {
+      youtubeLiveBtn.classList.add("active");
+      deviceCameraBtn.classList.remove("active");
+      await setSource("youtube");
     });
   }
 
