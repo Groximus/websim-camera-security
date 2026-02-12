@@ -21,6 +21,7 @@ let lastCountInfoById = new Map(); // id -> { x, y, minMove, areaSize, createdAt
 
 let detectionDurationMs = 3000; // ms the blue "no count" square stays active
 let purpleRegionDurationMs = 5000; // ms the purple ID region stays after last seen
+let lineCooldownMs = 2000; // ms cooldown between counts per ID
 let idRegions = new Map(); // id -> { x, y, width, height, lastSeen }
 let nextPersonId = 1;
 let freeIds = []; // pool of reusable IDs whose purple regions have expired
@@ -338,7 +339,7 @@ function drawCenters(predictions) {
           }
         }
 
-        if (now - lastTime >= 2000 && movedEnough) {
+        if (now - lastTime >= lineCooldownMs && movedEnough) {
           personsOnLine.add(key);
           crossings += 1;
           lastCountTimeById.set(id, now);
@@ -455,6 +456,7 @@ async function main() {
   const squareSizeInput = document.getElementById("square-size");
   const detectionDurationInput = document.getElementById("detection-duration");
   const purpleDurationInput = document.getElementById("purple-duration");
+  const lineCooldownInput = document.getElementById("line-cooldown");
 
   const purpleSizeValueEl = document.getElementById("purple-size-value");
   const lineWidthValueEl = document.getElementById("line-width-value");
@@ -465,6 +467,9 @@ async function main() {
   );
   const purpleDurationValueEl = document.getElementById(
     "purple-duration-value"
+  );
+  const lineCooldownValueEl = document.getElementById(
+    "line-cooldown-value"
   );
 
   if (purpleSizeInput) {
@@ -533,6 +538,18 @@ async function main() {
         (parseFloat(purpleDurationInput.value) || 0) * 1000;
     };
     purpleDurationInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (lineCooldownInput) {
+    const update = () => {
+      if (lineCooldownValueEl)
+        lineCooldownValueEl.textContent = lineCooldownInput.value;
+      lineCooldownMs = (parseFloat(lineCooldownInput.value) || 0) * 1000;
+    };
+    lineCooldownInput.addEventListener("input", () => {
       update();
     });
     update();
