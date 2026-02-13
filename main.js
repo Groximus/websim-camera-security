@@ -47,39 +47,88 @@ let freeIds = []; // pool of reusable IDs whose purple regions have expired
 
 class DotTracker {
   constructor() {
-    // id -> {
-    //   x, y, vx, vy,
-    //   targetX, targetY,
-    //   lastSeen,
-    //   history: [{ x, y, t }]
-    // }
-    this.dots = new Map();
+    // Per-ID state of the rendered dots
+    this.dots = new Map(); // id -> { x, y, vx, vy, targetX, targetY, lastSeen }
+
+    // Historical detection traces used to build smooth targets
+    // id -> [ { x, y, time } ... ] (most recent last)
+    this.history = new Map();
+
     // Spring-damper parameters tuned for very smooth motion
     this.stiffness = 0.015;
     this.damping = 0.12;
 
     // History-based smoothing configuration
-    // Maximum number of past detections to consider per ID (including latest)
-    this.historyLength = 5;
-    // 0 = only latest detection, 1 = strong use of history
-    this.historyInfluence = 0.6;
+    this.maxHistoryDetections = 5; // how many past detections (excluding current) to consider
+    this.historyBlendFactor = 0.5; // 0 => snap to latest, 1 => evenly weight history
   }
 
-  setHistoryLength(length) {
-    const clamped = Math.max(0, Math.floor(length));
-    this.historyLength = clamped;
-    // Trim existing histories
-    this.dots.forEach((dot) => {
-      if (!dot.history) return;
-      if (dot.history.length > clamped) {
-        dot.history = dot.history.slice(0, clamped);
-      }
-    });
+  /**
+   * Configure how many previous detections and how strongly they affect smoothing.
+   * maxHistoryDetections: integer >= 0
+   * historyBlendFactor: 0..1 (0 = latest only, 1 = strong influence from older detections)
+   */
+  setHistoryConfig(maxHistoryDetections, historyBlendFactor) {
+    this.maxHistoryDetections = Math.max(0, Math.floor(maxHistoryDetections || 0));
+    this.historyBlendFactor = Math.min(
+      1,
+      Math.max(0, Number.isFinite(historyBlendFactor) ? historyBlendFactor : this.historyBlendFactor)
+    );
   }
 
-  setHistoryInfluence(influence) {
-    const clamped = Math.min(1, Math.max(0, influence));
-    this.historyInfluence = clamped;
+  /**
+   * Internal helper: given a history array (oldest..newest), compute a smoothed
+   * target position using up to maxHistoryDetections+1 samples and a geometric
+   * weighting controlled by historyBlendFactor.
+   */
+  computeSmoothedTarget(historyArr) {
+    if (!historyArr || historyArr.length === 0) {
+      return null;
+    }
+
+    // Determine how many samples we will use (newest samples only)
+    const maxSamples = Math.min(
+      historyArr.length,
+      this.maxHistoryDetections + 1 // current + N previous
+    );
+    if (maxSamples <= 1 || this.historyBlendFactor === 0) {
+      // Either no history requested, or smoothing disabled: use latest point
+      const latest = historyArr[historyArr.length - 1];
+      return { x: latest.x, y: latest.y };
+    }
+
+    // Take the last maxSamples entries
+    const startIndex = historyArr.length - maxSamples;
+
+    // Geometric weighting: newer samples get more weight as blendFactor -> 0,
+    // older samples get more weight as blendFactor -> 1.
+    // Effective ratio is mapped from blendFactor into (0.2 .. 0.9)
+    const minRatio = 0.2;
+    const maxRatio = 0.9;
+    const r = minRatio + (maxRatio - minRatio) * this.historyBlendFactor;
+
+    let weightSum = 0;
+    let sumX = 0;
+    let sumY = 0;
+    let currentWeight = 1;
+
+    for (let i = historyArr.length - 1; i >= startIndex; i--) {
+      const sample = historyArr[i];
+      weightSum += currentWeight;
+      sumX += sample.x * currentWeight;
+      sumY += sample.y * currentWeight;
+      currentWeight *= r;
+    }
+
+    if (weightSum === 0) {
+      const latest = historyArr[historyArr.length - 1];
+      return { x: latest.x, y: latest.y };
+    }
+
+    return {
+      x: sumX / weightSum,
+      y: sumY / weightSum
+    };
   }
 
   /**
@@ -88,23 +137,39 @@ class DotTracker {
    */
   updateTargetsFromCenters(centers, now) {
     for (const c of centers) {
-      const existing = this.dots.get(c.id);
-      if (!existing) {
-        // New dot: start at the detected position with zero velocity
+      // Append the latest detection into the history buffer
+      const existingHistory = this.history.get(c.id) || [];
+      existingHistory.push({ x: c.x, y: c.y, time: now });
+
+      // Enforce a hard cap on history length to avoid unbounded growth
+      const hardCap = 64;
+      if (existingHistory.length > hardCap) {
+        existingHistory.splice(0, existingHistory.length - hardCap);
+      }
+      this.history.set(c.id, existingHistory);
+
+      // Compute a smoothed target position from the recent history
+      const smoothed = this.computeSmoothedTarget(existingHistory);
+      const targetX = smoothed ? smoothed.x : c.x;
+      const targetY = smoothed ? smoothed.y : c.y;
+
+      const existingDot = this.dots.get(c.id);
+      if (!existingDot) {
+        // New dot: start at the smoothed position with zero velocity
         this.dots.set(c.id, {
-          x: c.x,
-          y: c.y,
+          x: targetX,
+          y: targetY,
           vx: 0,
           vy: 0,
-          targetX: c.x,
-          targetY: c.y,
+          targetX,
+          targetY,
           lastSeen: now
         });
       } else {
-        // Existing dot: only update the target, let physics move it
-        existing.targetX = c.x;
-        existing.targetY = c.y;
-        existing.lastSeen = now;
+        // Existing dot: update target to the smoothed position, physics handles the motion
+        existingDot.targetX = targetX;
+        existingDot.targetY = targetY;
+        existingDot.lastSeen = now;
       }
     }
   }
@@ -123,7 +188,7 @@ class DotTracker {
       const dx = dot.targetX - dot.x;
       const dy = dot.targetY - dot.y;
 
-      // Simple critically damped-ish spring towards the target
+      // Critically damped-ish spring towards the target
       const ax = dx * this.stiffness - dot.vx * this.damping;
       const ay = dy * this.stiffness - dot.vy * this.damping;
 
@@ -137,9 +202,12 @@ class DotTracker {
 
   /**
    * Get all dots that should still be rendered based on persistence.
+   * This also lightly cleans up stale histories.
    */
   getRenderableDots(now, persistenceMs) {
     const result = [];
+    const staleIds = [];
+
     this.dots.forEach((dot, id) => {
       if (now - dot.lastSeen <= persistenceMs) {
         result.push({
@@ -148,19 +216,32 @@ class DotTracker {
           y: dot.y,
           lastSeen: dot.lastSeen
         });
+      } else {
+        staleIds.push(id);
       }
     });
+
+    // Clean up any histories that belong to dots no longer rendered
+    for (const id of staleIds) {
+      this.dots.delete(id);
+      this.history.delete(id);
+    }
+
     return result;
   }
 
   clearAll() {
     this.dots.clear();
+    this.history.clear();
   }
 }
 
-// Dot interpolation and persistence
+ // Dot interpolation and persistence
 const dotTracker = new DotTracker();
 let dotPersistenceMs = 500; // how long to keep dots visible after last detection
+let dotHistoryLength = 5; // how many previous detections to use for smoothing
+let dotHistorySmoothing = 0.5; // strength of historical influence (0..1)
+dotTracker.setHistoryConfig(dotHistoryLength, dotHistorySmoothing);
 
  // Durations & cooldown (global for all tools)
 let detectionDurationMs = 3000; // ms the blue "no count" square stays active
@@ -1039,6 +1120,8 @@ async function main() {
   const brightnessFactorInput = document.getElementById("brightness-factor");
   const tickRateInput = document.getElementById("tick-rate");
   const dotPersistenceInput = document.getElementById("dot-persistence");
+  const dotHistoryLengthInput = document.getElementById("dot-history-length");
+  const dotHistorySmoothingInput = document.getElementById("dot-history-smoothing");
   const resetCounterBtn = document.getElementById("reset-counter-btn");
   const deleteLinesBtn = document.getElementById("delete-lines-btn");
   const controlsEl = document.getElementById("controls");
@@ -1069,6 +1152,8 @@ async function main() {
   );
   const tickRateValueEl = document.getElementById("tick-rate-value");
   const dotPersistenceValueEl = document.getElementById("dot-persistence-value");
+  const dotHistoryLengthValueEl = document.getElementById("dot-history-length-value");
+  const dotHistorySmoothingValueEl = document.getElementById("dot-history-smoothing-value");
 
   if (purpleSizeInput) {
     const update = () => {
@@ -1231,6 +1316,35 @@ async function main() {
       dotPersistenceMs = Number.isFinite(val) ? val : dotPersistenceMs;
     };
     dotPersistenceInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (dotHistoryLengthInput) {
+    const update = () => {
+      const val = parseInt(dotHistoryLengthInput.value, 10);
+      const safeVal = Number.isFinite(val) ? Math.max(0, Math.min(20, val)) : dotHistoryLength;
+      dotHistoryLength = safeVal;
+      if (dotHistoryLengthValueEl) dotHistoryLengthValueEl.textContent = `${safeVal}`;
+      dotTracker.setHistoryConfig(dotHistoryLength, dotHistorySmoothing);
+    };
+    dotHistoryLengthInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (dotHistorySmoothingInput) {
+    const update = () => {
+      const raw = parseFloat(dotHistorySmoothingInput.value);
+      const safeVal = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : dotHistorySmoothing;
+      dotHistorySmoothing = safeVal;
+      if (dotHistorySmoothingValueEl)
+        dotHistorySmoothingValueEl.textContent = safeVal.toFixed(2);
+      dotTracker.setHistoryConfig(dotHistoryLength, dotHistorySmoothing);
+    };
+    dotHistorySmoothingInput.addEventListener("input", () => {
       update();
     });
     update();
