@@ -54,6 +54,11 @@ let purpleSizeMultiplier = 4; // controls purple rectangle size
 let lineWidth = 12; // controls main line width
 let dotSizeMultiplier = 3.5; // controls dot radius scaling
 let detectionSquareMultiplier = 4; // controls blue "no count" square size
+let contrastFactor = 1.3; // controls image contrast enhancement
+let brightnessFactor = 1.15; // controls image brightness enhancement
+let detectionCooldownMs = 0; // ms to wait between detections
+let maxDetections = 30; // maximum number of detections per frame
+let lastDetectionTime = 0; // track last detection time
 
 function stopMediaStream(s) {
   if (!s) return;
@@ -472,40 +477,15 @@ async function performEnhancedDetection() {
   // Draw current video frame
   tempCtx.drawImage(video, 0, 0, videoWidth, videoHeight);
   
-  // Advanced preprocessing for security camera scenarios
+  // Apply preprocessing for better far-distance detection
   const imageData = tempCtx.getImageData(0, 0, videoWidth, videoHeight);
   const data = imageData.data;
   
-  // Step 1: Adaptive histogram equalization for better contrast
-  const histogram = new Array(256).fill(0);
   for (let i = 0; i < data.length; i += 4) {
-    const gray = Math.floor(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
-    histogram[gray]++;
-  }
-  
-  const cdf = new Array(256).fill(0);
-  cdf[0] = histogram[0];
-  for (let i = 1; i < 256; i++) {
-    cdf[i] = cdf[i - 1] + histogram[i];
-  }
-  
-  const total = videoWidth * videoHeight;
-  const cdfMin = cdf.find(v => v > 0) || 0;
-  
-  // Step 2: Apply contrast enhancement with adaptive equalization
-  const contrastFactor = 1.4;
-  const brightnessFactor = 1.2;
-  const sharpenStrength = 0.3;
-  
-  for (let i = 0; i < data.length; i += 4) {
-    const gray = Math.floor(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
-    const equalized = ((cdf[gray] - cdfMin) / (total - cdfMin)) * 255;
-    const boost = (equalized - gray) * 0.3;
-    
-    // Enhanced contrast and brightness per channel
-    data[i] = ((data[i] + boost - 128) * contrastFactor + 128) * brightnessFactor;
-    data[i + 1] = ((data[i + 1] + boost - 128) * contrastFactor + 128) * brightnessFactor;
-    data[i + 2] = ((data[i + 2] + boost - 128) * contrastFactor + 128) * brightnessFactor;
+    // Apply contrast
+    data[i] = ((data[i] - 128) * contrastFactor + 128) * brightnessFactor;
+    data[i + 1] = ((data[i + 1] - 128) * contrastFactor + 128) * brightnessFactor;
+    data[i + 2] = ((data[i + 2] - 128) * contrastFactor + 128) * brightnessFactor;
     
     // Clamp values
     data[i] = Math.min(255, Math.max(0, data[i]));
@@ -513,77 +493,30 @@ async function performEnhancedDetection() {
     data[i + 2] = Math.min(255, Math.max(0, data[i + 2]));
   }
   
-  // Step 3: Edge sharpening for far-distance detail enhancement
-  const sharpened = new Uint8ClampedArray(data.length);
-  const width = videoWidth;
-  const sharpenKernel = [
-    0, -1, 0,
-    -1, 5, -1,
-    0, -1, 0
-  ];
-  
-  for (let y = 1; y < videoHeight - 1; y++) {
-    for (let x = 1; x < width - 1; x++) {
-      for (let c = 0; c < 3; c++) {
-        let sum = 0;
-        for (let ky = -1; ky <= 1; ky++) {
-          for (let kx = -1; kx <= 1; kx++) {
-            const idx = ((y + ky) * width + (x + kx)) * 4 + c;
-            const kernelIdx = (ky + 1) * 3 + (kx + 1);
-            sum += data[idx] * sharpenKernel[kernelIdx];
-          }
-        }
-        const currentIdx = (y * width + x) * 4 + c;
-        sharpened[currentIdx] = data[currentIdx] * (1 - sharpenStrength) + sum * sharpenStrength;
-      }
-      const alphaIdx = (y * width + x) * 4 + 3;
-      sharpened[alphaIdx] = data[alphaIdx];
-    }
-  }
-  
-  // Copy edges
-  for (let x = 0; x < width; x++) {
-    for (let c = 0; c < 4; c++) {
-      sharpened[x * 4 + c] = data[x * 4 + c];
-      sharpened[((videoHeight - 1) * width + x) * 4 + c] = data[((videoHeight - 1) * width + x) * 4 + c];
-    }
-  }
-  for (let y = 0; y < videoHeight; y++) {
-    for (let c = 0; c < 4; c++) {
-      sharpened[y * width * 4 + c] = data[y * width * 4 + c];
-      sharpened[(y * width + width - 1) * 4 + c] = data[(y * width + width - 1) * 4 + c];
-    }
-  }
-  
-  imageData.data.set(sharpened);
   tempCtx.putImageData(imageData, 0, 0);
   
-  // Detect with enhanced image - very high max detections and very low threshold
-  const predictions = await model.detect(tempCanvas, 50);
+  // Detect with enhanced image, increased max detections and lower threshold
+  const predictions = await model.detect(tempCanvas, maxDetections);
   
-  // Filter for persons with very low threshold for maximum detection
+  // Filter for persons with lower threshold for far-away detection
   const personPredictions = predictions.filter(p => {
     if (p.class !== "person") return false;
-    // Very low threshold (0.15) to catch far-away and non-facing people
-    return p.score >= 0.15;
+    // Lower threshold from default 0.5 to catch distant people
+    return p.score >= 0.25;
   });
   
-  // Minimal filtering to allow all orientations and distances
+  // Additional filtering for full-body detections (security camera perspective)
   const filteredPredictions = personPredictions.filter(p => {
     const [x, y, width, height] = p.bbox;
     const aspectRatio = height / width;
     
-    // Much more lenient aspect ratio to catch people at any angle
-    // Side view, back view can have different ratios
-    if (aspectRatio < 0.3) return false; // Only filter extreme cases
+    // Full body typically has height > width (aspect ratio > 1)
+    // But we're lenient to catch various poses and distances
+    if (aspectRatio < 0.5) return false; // Too wide, likely not full body
     
-    // Very small minimum size to catch distant people
-    const minSize = Math.min(videoWidth, videoHeight) * 0.01; // 1% of frame
+    // Size filtering - ensure detection is reasonable
+    const minSize = Math.min(videoWidth, videoHeight) * 0.02; // At least 2% of frame
     if (width < minSize || height < minSize) return false;
-    
-    // Allow very small detections for far-away people
-    const maxSize = Math.max(videoWidth, videoHeight) * 1.5;
-    if (width > maxSize || height > maxSize) return false;
     
     return true;
   });
@@ -852,12 +785,21 @@ async function detectFrame() {
     return;
   }
 
-  try {
-    // Enhanced detection for security camera scenarios
-    const predictions = await performEnhancedDetection();
-    drawCenters(predictions);
-  } catch (err) {
-    console.error("Detection error:", err);
+  const now = performance.now();
+  
+  // Apply detection cooldown if set
+  if (now - lastDetectionTime >= detectionCooldownMs) {
+    try {
+      // Enhanced detection for security camera scenarios
+      const predictions = await performEnhancedDetection();
+      drawCenters(predictions);
+      lastDetectionTime = now;
+    } catch (err) {
+      console.error("Detection error:", err);
+    }
+  } else {
+    // Still draw existing state even if not detecting
+    drawCenters([]);
   }
 
   requestAnimationFrame(detectFrame);
@@ -959,6 +901,14 @@ async function main() {
     "purple-duration-value"
   );
   const lineCooldownValueEl = document.getElementById("line-cooldown-value");
+  const contrastFactorInput = document.getElementById("contrast-factor");
+  const contrastFactorValueEl = document.getElementById("contrast-factor-value");
+  const brightnessFactorInput = document.getElementById("brightness-factor");
+  const brightnessFactorValueEl = document.getElementById("brightness-factor-value");
+  const detectionCooldownInput = document.getElementById("detection-cooldown");
+  const detectionCooldownValueEl = document.getElementById("detection-cooldown-value");
+  const maxDetectionsInput = document.getElementById("max-detections");
+  const maxDetectionsValueEl = document.getElementById("max-detections-value");
 
   if (purpleSizeInput) {
     const update = () => {
@@ -1042,6 +992,54 @@ async function main() {
       lineCooldownMs = (parseFloat(lineCooldownInput.value) || 0) * 1000;
     };
     lineCooldownInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (contrastFactorInput) {
+    const update = () => {
+      if (contrastFactorValueEl)
+        contrastFactorValueEl.textContent = contrastFactorInput.value;
+      contrastFactor = parseFloat(contrastFactorInput.value) || contrastFactor;
+    };
+    contrastFactorInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (brightnessFactorInput) {
+    const update = () => {
+      if (brightnessFactorValueEl)
+        brightnessFactorValueEl.textContent = brightnessFactorInput.value;
+      brightnessFactor = parseFloat(brightnessFactorInput.value) || brightnessFactor;
+    };
+    brightnessFactorInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (detectionCooldownInput) {
+    const update = () => {
+      if (detectionCooldownValueEl)
+        detectionCooldownValueEl.textContent = detectionCooldownInput.value;
+      detectionCooldownMs = parseFloat(detectionCooldownInput.value) || 0;
+    };
+    detectionCooldownInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (maxDetectionsInput) {
+    const update = () => {
+      if (maxDetectionsValueEl)
+        maxDetectionsValueEl.textContent = maxDetectionsInput.value;
+      maxDetections = parseInt(maxDetectionsInput.value) || maxDetections;
+    };
+    maxDetectionsInput.addEventListener("input", () => {
       update();
     });
     update();
