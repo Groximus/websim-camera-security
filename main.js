@@ -340,25 +340,19 @@ function setSource(source) {
     if (overlay) overlay.style.display = "block";
     if (youtubeFrame) youtubeFrame.style.display = "none";
 
-    // Resume camera if it was stopped
+    // Ensure camera is running
     if (!stream) {
       setupCamera().catch((e) => console.error(e));
     }
   } else if (source === "youtube") {
+    // Show YouTube feed under the same overlay while the hidden camera
+    // continues providing frames for detection.
     if (video) video.style.display = "none";
     if (overlay) overlay.style.display = "block";
     if (youtubeFrame) youtubeFrame.style.display = "block";
 
-    // Pause camera stream to save resources
-    if (stream) {
-      stream.getTracks().forEach((track) => track.stop());
-      stream = null;
-    }
-
-    // Clear overlay drawing since we cannot process YouTube pixels
-    if (overlay && ctx) {
-      ctx.clearRect(0, 0, overlay.width, overlay.height);
-    }
+    // Do NOT stop the camera stream here; TensorFlow keeps using it
+    // for detection even while YouTube is visible.
   }
 }
 
@@ -678,7 +672,7 @@ function drawCenters(predictions) {
 }
 
 async function detectFrame() {
-  if (!running || !model || video.readyState < 2 || currentSource !== "camera") {
+  if (!running || !model || video.readyState < 2) {
     requestAnimationFrame(detectFrame);
     return;
   }
