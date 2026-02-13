@@ -47,7 +47,8 @@ let freeIds = []; // pool of reusable IDs whose purple regions have expired
 
 class DotTracker {
   constructor() {
-    this.dots = new Map(); // id -> { x, y, vx, vy, targetX, targetY, lastSeen }
+    // id -> { x, y, vx, vy, targetX, targetY, lastSeen, history: [{ x, y, t }, ...] }
+    this.dots = new Map();
     // Spring-damper parameters tuned for very smooth motion
     this.stiffness = 0.015;
     this.damping = 0.12;
