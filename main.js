@@ -60,9 +60,10 @@ let maxDetections = 30; // maximum number of detections per frame
 let contrastFactor = 1.3; // contrast enhancement factor
 let brightnessFactor = 1.15; // brightness enhancement factor
 
-// Detection tick rate (ms between detection runs)
+ // Detection tick rate (ms between detection runs)
 let detectionIntervalMs = 80;
 let lastDetectionTime = 0;
+let lastFrameTime = 0;
 
 // UI-controlled sizing parameters
 let purpleSizeMultiplier = 4; // controls purple rectangle size
@@ -549,6 +550,12 @@ function drawCenters(predictions) {
   const dpr = window.devicePixelRatio || 1;
   const nowTime = performance.now();
 
+  if (lastFrameTime === 0) {
+    lastFrameTime = nowTime;
+  }
+  const deltaMs = nowTime - lastFrameTime;
+  lastFrameTime = nowTime;
+
   const personPredictions = predictions;
 
   // Build current centers from fresh detections
@@ -604,14 +611,12 @@ function drawCenters(predictions) {
     c.id = bestId;
   });
 
-  // Update dot positions with interpolation
-  const interpolationSpeed = 0.3; // how fast dots move to new positions (0-1, higher = faster)
-  
+  // Update dot targets (no immediate jump) based on detections
   current.forEach((c) => {
     const { x: centerX, y: centerY, id } = c;
-    
+
     if (!dotPositions.has(id)) {
-      // New dot - start at target position
+      // New dot - start current and target at the detected position
       dotPositions.set(id, {
         currentX: centerX,
         currentY: centerY,
@@ -620,16 +625,20 @@ function drawCenters(predictions) {
         lastSeen: nowTime
       });
     } else {
-      // Existing dot - update target and interpolate
+      // Existing dot - only update the target, let animation move it
       const dot = dotPositions.get(id);
       dot.targetX = centerX;
       dot.targetY = centerY;
       dot.lastSeen = nowTime;
-      
-      // Smooth interpolation (lerp)
-      dot.currentX += (dot.targetX - dot.currentX) * interpolationSpeed;
-      dot.currentY += (dot.targetY - dot.currentY) * interpolationSpeed;
     }
+  });
+
+  // Smoothly move all dots towards their targets every frame
+  const interpolationSpeed = 0.008; // lower = slower, smoother
+  dotPositions.forEach((dot) => {
+    const factor = 1 - Math.exp(-interpolationSpeed * deltaMs);
+    dot.currentX += (dot.targetX - dot.currentX) * factor;
+    dot.currentY += (dot.targetY - dot.currentY) * factor;
   });
 
   // Prepare new regions for this frame
