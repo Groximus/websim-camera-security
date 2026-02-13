@@ -1,9 +1,18 @@
+/* 
+  IMPORTANT: No element in this website must be selectable by drag and drop mouse.
+  All text and elements should be non-selectable to prevent interference with interactive features.
+*/
+
 *,
 *::before,
 *::after {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  -ms-user-select: none;
+  user-select: none;
 }
 
 html,
