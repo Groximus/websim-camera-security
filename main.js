@@ -1,58 +1,3 @@
-/*
-  NOTE TO DEVELOPER (answering your question):
-
-  - Current model:
-      This site is using the TensorFlow.js COCO-SSD model:
-        import * as cocoSsd from "@tensorflow-models/coco-ssd";
-      and it is loaded as:
-        model = await cocoSsd.load({ base: "mobilenet_v2" });
-      That means person detection is done by a single-stage SSD detector
-      with a MobileNet V2 backbone, optimized mostly for speed and general
-      COCO objects, not for tiny / far-away / occluded people.
-
-  - Why far / turned-away people are hard with this:
-      • COCO-SSD + MobileNet V2 has limited resolution and receptive field
-        compared to newer detectors, so very small persons (few pixels high)
-        or people with their back turned are often below its confidence
-        threshold or not recognized as "person" at all.
-      • The model is trained for generic COCO scenes, not specifically
-        for surveillance-style, high-angle security footage.
-
-  - Better options you could use for real surveillance (outside WebSim):
-      1) A modern YOLO-family detector converted to TF.js or run via WebGPU:
-         • Examples: YOLOv8n / YOLOv11n, YOLOX-nano, YOLOv5s.
-         • These models tend to:
-           - Handle small, far-away people better.
-           - Be more robust to partial occlusions and people turned around.
-         • Integration pattern in this code:
-           - Replace `cocoSsd.load` with loading a TF.js GraphModel:
-               const model = await tf.loadGraphModel('<your_yolo_model_url>');
-           - Replace `model.detect(tempCanvas, maxDetections)` with your own
-             pre/post-processing: resize → normalize → model.execute →
-             decode boxes → NMS → filter `"person"` class.
-           - The rest of the pipeline (ID assignment, dot smoothing, line
-             counting, UI sliders) can stay almost the same.
-
-      2) EfficientDet-lite models (TF Lite → TF.js):
-         • EfficientDet-lite0 / lite1 converted to TF.js can provide a good
-           balance between accuracy and speed in the browser.
-         • Same integration idea as YOLO: loadGraphModel + custom decoding.
-
-      3) Specialized person / pedestrian detectors:
-         • If you train or obtain a detector specifically on surveillance
-           footage (CCTV, high-angle, infrared, night scenes), then:
-           - Export as SavedModel / ONNX → convert to TF.js → host weights.
-           - Plug it into this app by swapping the `performEnhancedDetection`
-             internals to call your custom model.
-
-  - What WebSim can realistically host:
-      In this environment you’re limited to CDN-hosted JS and relatively small
-      models like @tensorflow-models/coco-ssd. A full YOLO / EfficientDet
-      graph model with weights would require hosting the model files on your
-      own server or CDN, then pointing `tf.loadGraphModel` to that URL.
-      Once you do that in a real deployment, this code structure is ready to
-      accept those predictions and drive the dots / lines exactly the same way.
-*/
 import * as tf from "@tensorflow/tfjs";
 import * as cocoSsd from "@tensorflow-models/coco-ssd";
 
@@ -668,8 +613,8 @@ setInterval(() => {
 }, 1000);
 
 async function loadModel() {
+  // Use full mobilenet_v2 for better far-distance detection
   model = await cocoSsd.load({ base: "mobilenet_v2" });
-  console.log('COCO-SSD model loaded successfully');
 }
 
 async function setSource(source) {
@@ -759,54 +704,71 @@ function drawLinesIfAny() {
 }
 
 async function performEnhancedDetection() {
+  // Create temporary canvas for preprocessing
+  const tempCanvas = document.createElement("canvas");
+  const tempCtx = tempCanvas.getContext("2d", { willReadFrequently: true });
+
   const videoWidth = video.videoWidth;
   const videoHeight = video.videoHeight;
 
   if (!videoWidth || !videoHeight) return [];
 
-  try {
-    // Create temporary canvas for preprocessing
-    const tempCanvas = document.createElement("canvas");
-    const tempCtx = tempCanvas.getContext("2d", { willReadFrequently: true });
-    
-    tempCanvas.width = videoWidth;
-    tempCanvas.height = videoHeight;
-    
-    // Draw current video frame
-    tempCtx.drawImage(video, 0, 0, videoWidth, videoHeight);
-    
-    // Apply contrast and brightness enhancement for better detection
-    const imageData = tempCtx.getImageData(0, 0, videoWidth, videoHeight);
-    const data = imageData.data;
-    
-    for (let i = 0; i < data.length; i += 4) {
-      // Apply contrast
-      data[i] = ((data[i] - 128) * contrastFactor + 128) * brightnessFactor;
-      data[i + 1] = ((data[i + 1] - 128) * contrastFactor + 128) * brightnessFactor;
-      data[i + 2] = ((data[i + 2] - 128) * contrastFactor + 128) * brightnessFactor;
-      
-      // Clamp values
-      data[i] = Math.min(255, Math.max(0, data[i]));
-      data[i + 1] = Math.min(255, Math.max(0, data[i + 1]));
-      data[i + 2] = Math.min(255, Math.max(0, data[i + 2]));
-    }
-    
-    tempCtx.putImageData(imageData, 0, 0);
-    
-    // Run COCO-SSD detection on enhanced canvas
-    const allPredictions = await model.detect(tempCanvas, maxDetections);
-    
-    // Filter for person detections only
-    const personPredictions = allPredictions.filter(p => 
-      p.class === 'person' && p.score >= detectionThreshold
-    );
-    
-    return personPredictions;
-    
-  } catch (error) {
-    console.error('Enhanced detection error:', error);
-    return [];
+  tempCanvas.width = videoWidth;
+  tempCanvas.height = videoHeight;
+
+  // Draw current video frame
+  tempCtx.drawImage(video, 0, 0, videoWidth, videoHeight);
+
+  // Apply preprocessing for better far-distance detection
+  const imageData = tempCtx.getImageData(0, 0, videoWidth, videoHeight);
+  const data = imageData.data;
+
+  // Enhance contrast and brightness for better detection
+  const localContrast = contrastFactor;
+  const localBrightness = brightnessFactor;
+
+  for (let i = 0; i < data.length; i += 4) {
+    // Apply contrast and brightness
+    data[i] = ((data[i] - 128) * localContrast + 128) * localBrightness;
+    data[i + 1] =
+      ((data[i + 1] - 128) * localContrast + 128) * localBrightness;
+    data[i + 2] =
+      ((data[i + 2] - 128) * localContrast + 128) * localBrightness;
+
+    // Clamp values
+    data[i] = Math.min(255, Math.max(0, data[i]));
+    data[i + 1] = Math.min(255, Math.max(0, data[i + 1]));
+    data[i + 2] = Math.min(255, Math.max(0, data[i + 2]));
   }
+
+  tempCtx.putImageData(imageData, 0, 0);
+
+  // Detect with enhanced image using configurable maxDetections
+  const predictions = await model.detect(tempCanvas, maxDetections);
+
+  // Filter for persons using configurable detectionThreshold
+  const personPredictions = predictions.filter((p) => {
+    if (p.class !== "person") return false;
+    return p.score >= detectionThreshold;
+  });
+  
+  // Additional filtering for full-body detections (security camera perspective)
+  const filteredPredictions = personPredictions.filter(p => {
+    const [x, y, width, height] = p.bbox;
+    const aspectRatio = height / width;
+    
+    // Full body typically has height > width (aspect ratio > 1)
+    // But we're lenient to catch various poses and distances
+    if (aspectRatio < 0.5) return false; // Too wide, likely not full body
+    
+    // Size filtering - ensure detection is reasonable
+    const minSize = Math.min(videoWidth, videoHeight) * 0.02; // At least 2% of frame
+    if (width < minSize || height < minSize) return false;
+    
+    return true;
+  });
+  
+  return filteredPredictions;
 }
 
 function drawCenters(predictions) {
@@ -1223,6 +1185,7 @@ async function main() {
   const rotationInput = document.getElementById("rotation");
   const resetCounterBtn = document.getElementById("reset-counter-btn");
   const deleteLinesBtn = document.getElementById("delete-lines-btn");
+  const deleteDotsBtn = document.getElementById("delete-dots-btn");
   const controlsEl = document.getElementById("controls");
   const cameraControlsEl = document.getElementById("camera-controls");
 
