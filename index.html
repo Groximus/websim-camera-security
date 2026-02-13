@@ -57,6 +57,20 @@
         <input id="dot-size" type="range" min="0" max="20" step="0.1" value="3.5">
       </div>
       <div class="control-group">
+        <label for="history-length">
+          Dot history length
+          <span id="history-length-value" class="slider-value"></span>
+        </label>
+        <input id="history-length" type="range" min="0" max="20" step="1" value="5">
+      </div>
+      <div class="control-group">
+        <label for="history-influence">
+          History influence
+          <span id="history-influence-value" class="slider-value"></span>
+        </label>
+        <input id="history-influence" type="range" min="0" max="1" step="0.01" value="0.6">
+      </div>
+      <div class="control-group">
         <label for="square-size">
           Size of line detection squares
           <span id="square-size-value" class="slider-value"></span>
@@ -125,13 +139,6 @@
           <span id="dot-persistence-value" class="slider-value"></span>
         </label>
         <input id="dot-persistence" type="range" min="0" max="5000" step="50" value="500">
-      </div>
-      <div class="control-group">
-        <label for="dot-smoothing-window">
-          Dot smoothing window (ms)
-          <span id="dot-smoothing-window-value" class="slider-value"></span>
-        </label>
-        <input id="dot-smoothing-window" type="range" min="0" max="2000" step="50" value="1000">
       </div>
       <div class="control-buttons">
         <button id="reset-counter-btn" type="button">Reset counter</button>

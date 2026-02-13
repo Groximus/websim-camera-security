@@ -47,11 +47,39 @@ let freeIds = []; // pool of reusable IDs whose purple regions have expired
 
 class DotTracker {
   constructor() {
-    // id -> { x, y, vx, vy, targetX, targetY, lastSeen, history: [{ x, y, t }, ...] }
+    // id -> {
+    //   x, y, vx, vy,
+    //   targetX, targetY,
+    //   lastSeen,
+    //   history: [{ x, y, t }]
+    // }
     this.dots = new Map();
     // Spring-damper parameters tuned for very smooth motion
     this.stiffness = 0.015;
     this.damping = 0.12;
+
+    // History-based smoothing configuration
+    // Maximum number of past detections to consider per ID (including latest)
+    this.historyLength = 5;
+    // 0 = only latest detection, 1 = strong use of history
+    this.historyInfluence = 0.6;
+  }
+
+  setHistoryLength(length) {
+    const clamped = Math.max(0, Math.floor(length));
+    this.historyLength = clamped;
+    // Trim existing histories
+    this.dots.forEach((dot) => {
+      if (!dot.history) return;
+      if (dot.history.length > clamped) {
+        dot.history = dot.history.slice(0, clamped);
+      }
+    });
+  }
+
+  setHistoryInfluence(influence) {
+    const clamped = Math.min(1, Math.max(0, influence));
+    this.historyInfluence = clamped;
   }
 
   /**
