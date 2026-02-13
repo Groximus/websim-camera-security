@@ -1,194 +1,3 @@
-/**
- * Q: Is this system ready to reliably detect a person's entire body, even when the person
- *    is facing away from the camera? Are there better options, and how could this be improved?
- *
- * A: In its current form, this system uses the COCO‑SSD model ("person" class) on top of
- *    preprocessed frames (contrast/brightness adjustments) and then applies additional size
- *    and aspect‑ratio filters. That combination is generally good at detecting people as full
- *    bounding boxes in many everyday poses and viewpoints, including some back‑facing cases,
- *    but it is **not** a perfect "full‑body, any‑pose, any‑orientation" detector. There are
- *    several reasons for this, and also several improvement paths:
- *
- * 1) What this system is actually doing
- *    - The model: COCO‑SSD is a general object detector trained on the COCO dataset. It has a
- *      single "person" class and predicts coarse bounding boxes around people, not detailed
- *      skeletons or body parts. It can detect people from the front, side, and often from the
- *      back, but its performance depends heavily on:
- *        • distance and scale (very small people far away are harder),
- *        • occlusion (partially hidden people are harder),
- *        • pose (extreme poses or unusual viewpoints can fail),
- *        • lighting and contrast.
- *    - Preprocessing: The code boosts contrast and brightness to help the detector see people
- *      that are far away or in low‑contrast scenes. This can help in some security‑camera
- *      style scenarios, but it is a heuristic — it will also sometimes amplify noise,
- *      reflections, shadows or background clutter.
- *    - Post‑filtering: After detection, the code rejects boxes that are too small or too wide
- *      (aspect ratio limit). This is meant to bias the system toward more "full‑body" shapes,
- *      but it can also remove valid detections:
- *        • very close people (where you only see upper body),
- *        • people sitting or bending,
- *        • people partially behind objects or at image borders.
- *    - Tracking and smoothing: The logic around IDs, purple regions and the DotTracker is
- *      about temporal stability (keeping IDs consistent, smoothing positions, keeping dots
- *      visible between frames). This improves visual consistency and counting robustness but
- *      does **not** change what the underlying model can and cannot detect; it only smooths
- *      what is already detected.
- *
- *    Bottom line: the system is "good enough" for many practical cases where people are
- *    reasonably visible and not too small, but it is not a specialized full‑body, any‑pose,
- *    any‑orientation solution. Back‑facing people can be detected if they roughly look like a
- *    person in the training data, but failures will happen, especially at long distances,
- *    severe occlusions, or unusual camera angles.
- *
- * 2) Limitations with back‑facing and full‑body detection
- *    - Dataset bias: COCO is rich but still biased toward typical pictures, with many
- *      front/side views and fewer security‑camera‑style top‑down views or people very far
- *      away. This bias carries over to the model.
- *    - Bounding boxes vs. keypoints: COCO‑SSD only gives you a rectangle; it does not
- *      explicitly model the skeleton or orientation of the body. That means:
- *        • It cannot distinguish "person from back" vs "person from front"; it just says
- *          "person".
- *        • It has no notion of whether the entire body is visible; it may fire on partial
- *          bodies (upper‑body, legs only, etc.) if the pattern looks like "person" to it.
- *    - Scale: At long range (small people, e.g., < 2–3% of the frame height), the person
- *      class becomes fuzzy; the model starts confusing people with background structures, or
- *      simply misses them altogether.
- *    - Thresholding and post‑filters: The detectionThreshold, maxDetections, and the custom
- *      aspect ratio + size filters are a trade‑off between:
- *        • fewer false positives (boxes that are not people),
- *        • fewer missed people (especially in weird angles or low‑quality parts of the image).
- *      Changing those values via the UI can help in some scenes but cannot overcome the
- *      fundamental capacity of the model itself.
- *
- * 3) Improvements you can make *within this architecture* (prompt‑level / parameter‑level)
- *    Even without swapping the model, you can improve behavior by tuning how the existing
- *    pipeline is used:
- *
- *    a) Adjust detection thresholds for your scenario
- *       - Lower detectionThreshold (e.g., 0.05 → 0.02–0.03) to catch more distant or
- *         back‑facing people, accepting more false positives; then:
- *         • Use stronger post‑processing (for example, remove boxes that never persist over
- *           several frames).
- *         • Use the dot history and persistence to keep only consistent detections.
- *       - Increase detectionThreshold if you care more about avoiding false detections than
- *         catching every single person.
- *
- *    b) Make filters adaptive rather than fixed
- *       - Instead of fixed aspect ratio and size filters, you can:
- *         • Compute statistics over time (average bounding‑box shape/size for valid people in
- *           a scene) and adapt the filter ranges to that scene.
- *         • Use different filters for near vs far portions of the image (e.g. top vs bottom
- *           of the frame in a fixed surveillance camera).
- *       - This can help keep full bodies while not throwing away plausible back‑facing or
- *         partially occluded poses that still look like "person" to the model.
- *
- *    c) Use temporal consistency more aggressively
- *       - The code already uses ID regions and history smoothing for the dots. You can extend
- *         this idea to detections themselves:
- *         • Require that a candidate person be seen in N consecutive frames (or K out of M)
- *           before being counted or visualized.
- *         • Fuse detections over time: if a person is intermittently detected because they
- *           are partially occluded or back‑facing, temporal fusion can keep them "alive" in
- *           your logic and avoid flicker.
- *       - This does not magically detect people that never appear, but it makes marginal,
- *         unstable detections much more usable and improves practical robustness.
- *
- *    d) Resolution and region-of-interest strategies
- *       - If the camera resolution is high, you can:
- *         • Downscale the full frame moderately for speed (as done implicitly by the model),
- *           but also run an additional pass on regions where motion is detected or where
- *           people were previously seen.
- *         • Dynamically crop and re‑run detection on high‑interest regions (e.g., around
- *           existing ID regions) to better recover full bodies and handle partial occlusions.
- *       - This can help with far‑away people, especially back‑facing, because you can give
- *         those areas more pixels without blowing up compute cost everywhere.
- *
- * 4) Stronger model‑level alternatives (better than just parameter tuning)
- *    If you want **substantially** better handling of full bodies and back‑facing people,
- *    the most impactful step is to change the underlying model or add complementary models:
- *
- *    a) Move from COCO‑SSD to a modern, larger detector
- *       - Options in the browser (via TF.js or WebGPU / WebAssembly backends) include:
- *         • EfficientDet‑based person detectors or more recent YOLO derivatives converted
- *           for browser use.
- *         • Specialized "person‑only" detectors that are trained on more surveillance‑style
- *           data (if available).
- *       - Benefits:
- *         • Better recall of small and distant people.
- *         • More robust to pose variation (front, side, back).
- *       - Trade‑offs:
- *         • Heavier computation; you must balance model size with your desired tick rate.
- *         • Potentially more complex loading and optimization steps.
- *
- *    b) Add keypoint / pose estimation on top of person boxes
- *       - You can run a pose estimation model (e.g., MoveNet, BlazePose, or PoseNet) on each
- *         detected person box. This yields a skeleton (keypoints: head, shoulders, hips, etc.).
- *       - Advantages:
- *         • You can verify that a detection really looks like a human body by checking
- *           geometric consistency of keypoints.
- *         • You can analyze orientation (facing away vs facing toward the camera) using
- *           relative locations of shoulders, hips, etc.
- *         • You can detect partial visibility: if only upper body is visible, the keypoint
- *           pattern still makes sense, and you can adapt your logic accordingly.
- *       - This combination (object detector + pose estimator) is much closer to a
- *         "full‑body, any‑pose" system, though still naturally limited by image quality.
- *
- *    c) Use multi‑scale or tiling detection
- *       - For camera views with very small, distant people (typical ceiling‑mounted security
- *         cameras), you can:
- *         • Run detection on multiple scales (e.g., full frame + crops that are upsampled).
- *         • Use overlapping tiles to ensure small persons still occupy enough pixels.
- *       - This substantially helps small or far‑away people, regardless of orientation, but
- *         it increases computation. You can mitigate this by lowering tick rate or making
- *         multi‑scale detection conditional (only when movement is detected).
- *
- *    d) Domain‑specific training or fine‑tuning
- *       - For the best results, especially in tightly constrained environments (particular
- *         corridors, entrances, or rooms), training or fine‑tuning a model on **your own**
- *         camera data yields the biggest improvement:
- *         • Capture many examples of people in your target viewpoints (front, side, back),
- *           distances, and lighting.
- *         • Label them and fine‑tune an existing detector (e.g., a YOLO or EfficientDet model)
- *           to your scenario.
- *       - This directly teaches the model that "person from behind at long distance in this
- *         specific camera" is a valid pattern, improving recall where generic models fail.
- *
- * 5) How to make this particular implementation more "professional"
- *    Beyond raw detection quality, you can make the overall system more robust and production‑like:
- *
- *    - Structured configuration:
- *      Move detectionThreshold, maxDetections, pre‑processing parameters, and history/persistence
- *      parameters into a clearly versioned config object. This makes it easier to keep multiple
- *      presets (e.g., "close‑range indoor", "long‑range outdoor", "night mode") and switch
- *      between them programmatically or via UI.
- *
- *    - Confidence‑aware tracking:
- *      Store not only the center positions but also the detection confidence and bounding box
- *      size in the trackers, and give more weight (in smoothing and ID updates) to high
- *      confidence, well‑sized detections. Low‑confidence boxes can still be used to keep a
- *      track alive, but with less impact on the dot position.
- *
- *    - Per‑region logic:
- *      You can define logical zones (e.g., entry lines near the bottom of the frame, far
- *      zones near the top) and apply different thresholds or persistence times in those zones.
- *      For example:
- *        • In far zones, accept slightly lower confidence but require more temporal evidence.
- *        • In near zones, require higher confidence but fewer frames.
- *
- *    - Better handling of occlusions:
- *      Use predicted motion (from the dot velocities) and last known bounding boxes to keep an
- *      ID alive even when a person walks briefly behind an obstacle; resume tracking when the
- *      model redetects them nearby. This makes back‑facing and sideways movement through
- *      crowded areas more consistently tracked.
- *
- * In summary: This system is a solid starting point and can detect entire bodies and
- * back‑facing people in **many** cases, but it is not guaranteed or specialized for "always
- * full‑body, any orientation" detection. To move toward that level, you should (1) carefully
- * tune thresholds and filters for your exact camera setup, (2) lean more on temporal
- * consistency and multi‑scale strategies, and (3) consider upgrading the underlying model
- * and/or adding pose estimation, or even training a domain‑specific person detector if you
- * need maximum reliability in your particular environment.
- */
 import * as tf from "@tensorflow/tfjs";
 import * as cocoSsd from "@tensorflow-models/coco-ssd";
 
@@ -445,22 +254,15 @@ let maxDetections = 30; // maximum number of detections per frame
 let contrastFactor = 1.3; // contrast enhancement factor
 let brightnessFactor = 1.15; // brightness enhancement factor
 
+// Resolution & region-of-interest refinement
+let baseResolutionScale = 0.6; // 0.2 .. 1.0, scales the full frame before detection
+let roiRefinementRegions = 3; // how many highest-priority ID regions to refine (0 disables ROI pass)
+let roiRefinementScale = 2.0; // how much to up-scale each ROI crop for detection (1 .. 3)
+
  // Detection tick rate (ms between detection runs)
 let detectionIntervalMs = 50;
 let lastDetectionTime = 0;
 let lastFrameTime = 0;
-
- // Temporal consistency for detections themselves
- // Require N consecutive detections before visualizing / counting,
- // and drop unstable tracks after a timeout.
-let minConsecutiveDetections = 1;
-let detectionStabilityTimeoutMs = 2000;
-const detectionStability = new Map(); // id -> { count, lastSeen }
-
-// Temporal fusion window: how long (in ms) to keep using the last
-// known position of a disappeared detection to drive the tracker.
-// 0 disables fusion; higher values keep tracks alive across gaps.
-let detectionFusionWindowMs = 500;
 
 // UI-controlled sizing parameters
 let purpleSizeMultiplier = 25; // controls purple rectangle size
@@ -870,7 +672,7 @@ function drawLinesIfAny() {
 }
 
 async function performEnhancedDetection() {
-  // Create temporary canvas for preprocessing
+  // Create temporary canvas for preprocessing (base pass)
   const tempCanvas = document.createElement("canvas");
   const tempCtx = tempCanvas.getContext("2d", { willReadFrequently: true });
 
@@ -879,14 +681,19 @@ async function performEnhancedDetection() {
 
   if (!videoWidth || !videoHeight) return [];
 
-  tempCanvas.width = videoWidth;
-  tempCanvas.height = videoHeight;
+  // Clamp and apply the base resolution scale so users can trade speed vs fidelity
+  const scale = Math.min(1, Math.max(0.2, baseResolutionScale || 0.6));
+  const scaledWidth = Math.max(64, Math.round(videoWidth * scale));
+  const scaledHeight = Math.max(64, Math.round(videoHeight * scale));
 
-  // Draw current video frame
-  tempCtx.drawImage(video, 0, 0, videoWidth, videoHeight);
+  tempCanvas.width = scaledWidth;
+  tempCanvas.height = scaledHeight;
+
+  // Draw current video frame downscaled
+  tempCtx.drawImage(video, 0, 0, scaledWidth, scaledHeight);
 
   // Apply preprocessing for better far-distance detection
-  const imageData = tempCtx.getImageData(0, 0, videoWidth, videoHeight);
+  const imageData = tempCtx.getImageData(0, 0, scaledWidth, scaledHeight);
   const data = imageData.data;
 
   // Enhance contrast and brightness for better detection
@@ -912,8 +719,19 @@ async function performEnhancedDetection() {
   // Detect with enhanced image using configurable maxDetections
   const predictions = await model.detect(tempCanvas, maxDetections);
 
+  // Map detections from scaled coordinates back to full-resolution video space
+  const scaleX = videoWidth / scaledWidth;
+  const scaleY = videoHeight / scaledHeight;
+  const remappedPredictions = predictions.map((p) => {
+    const [x, y, w, h] = p.bbox;
+    return {
+      ...p,
+      bbox: [x * scaleX, y * scaleY, w * scaleX, h * scaleY]
+    };
+  });
+
   // Filter for persons using configurable detectionThreshold
-  const personPredictions = predictions.filter((p) => {
+  const personPredictions = remappedPredictions.filter((p) => {
     if (p.class !== "person") return false;
     return p.score >= detectionThreshold;
   });
@@ -933,8 +751,106 @@ async function performEnhancedDetection() {
     
     return true;
   });
+
+  // Optional second-stage ROI refinement around high-interest regions
+  let refinedPredictions = [...filteredPredictions];
+
+  const regionsAvailable = Array.from(idRegions.entries())
+    .filter(([_, region]) => region && Number.isFinite(region.lastSeen))
+    .sort((a, b) => b[1].lastSeen - a[1].lastSeen); // newest first
+
+  const roiCount = Math.min(
+    Math.max(0, roiRefinementRegions | 0),
+    regionsAvailable.length
+  );
+
+  if (roiCount > 0 && roiRefinementScale >= 1) {
+    const safeRoiScale = Math.min(3, Math.max(1, roiRefinementScale));
+    const maxPerRegion = Math.max(1, Math.floor(maxDetections / Math.max(1, roiCount)));
+
+    for (let i = 0; i < roiCount; i++) {
+      const [, region] = regionsAvailable[i];
+      const roiCanvas = document.createElement("canvas");
+      const roiCtx = roiCanvas.getContext("2d", { willReadFrequently: true });
+
+      // Compute ROI bounds in the original video space
+      const roiWidth = region.width * safeRoiScale;
+      const roiHeight = region.height * safeRoiScale;
+      const roiX = Math.max(0, region.x - roiWidth / 2);
+      const roiY = Math.max(0, region.y - roiHeight / 2);
+      const roiRight = Math.min(videoWidth, roiX + roiWidth);
+      const roiBottom = Math.min(videoHeight, roiY + roiHeight);
+      const finalRoiWidth = Math.max(1, roiRight - roiX);
+      const finalRoiHeight = Math.max(1, roiBottom - roiY);
+
+      roiCanvas.width = finalRoiWidth;
+      roiCanvas.height = finalRoiHeight;
+
+      // Draw the high-interest region at higher resolution
+      roiCtx.drawImage(
+        video,
+        roiX,
+        roiY,
+        finalRoiWidth,
+        finalRoiHeight,
+        0,
+        0,
+        finalRoiWidth,
+        finalRoiHeight
+      );
+
+      // Apply the same contrast/brightness preprocessing
+      const roiImageData = roiCtx.getImageData(0, 0, finalRoiWidth, finalRoiHeight);
+      const roiData = roiImageData.data;
+      for (let j = 0; j < roiData.length; j += 4) {
+        roiData[j] = ((roiData[j] - 128) * localContrast + 128) * localBrightness;
+        roiData[j + 1] =
+          ((roiData[j + 1] - 128) * localContrast + 128) * localBrightness;
+        roiData[j + 2] =
+          ((roiData[j + 2] - 128) * localContrast + 128) * localBrightness;
+
+        roiData[j] = Math.min(255, Math.max(0, roiData[j]));
+        roiData[j + 1] = Math.min(255, Math.max(0, roiData[j + 1]));
+        roiData[j + 2] = Math.min(255, Math.max(0, roiData[j + 2]));
+      }
+      roiCtx.putImageData(roiImageData, 0, 0);
+
+      try {
+        const roiPreds = await model.detect(roiCanvas, maxPerRegion);
+
+        // Map ROI predictions back to full-frame coordinates
+        const remappedRoiPreds = roiPreds.map((p) => {
+          const [bx, by, bw, bh] = p.bbox;
+          const fullX = roiX + bx;
+          const fullY = roiY + by;
+          return {
+            ...p,
+            bbox: [fullX, fullY, bw, bh]
+          };
+        });
+
+        const roiPersons = remappedRoiPreds.filter((p) => {
+          if (p.class !== "person") return false;
+          if (p.score < detectionThreshold) return false;
+
+          const [x, y, w, h] = p.bbox;
+          const aspectRatio = h / w;
+          if (aspectRatio < 0.5) return false;
+
+          const minSize = Math.min(videoWidth, videoHeight) * 0.02;
+          if (w < minSize || h < minSize) return false;
+
+          return true;
+        });
+
+        refinedPredictions.push(...roiPersons);
+      } catch (e) {
+        console.warn("ROI refinement detection failed:", e);
+      }
+    }
+  }
   
-  return filteredPredictions;
+  return refinedPredictions;
 }
 
 function drawCenters(predictions) {
@@ -1008,63 +924,9 @@ function drawCenters(predictions) {
     c.id = bestId;
   });
 
-  // Update temporal stability for detections themselves:
-  // count how many consecutive detection frames each ID has been seen in.
-  const seenThisFrame = new Set();
-  if (current.length > 0) {
-    current.forEach((c) => {
-      const existing = detectionStability.get(c.id) || { count: 0, lastSeen: 0 };
-      existing.count += 1;
-      existing.lastSeen = nowTime;
-      detectionStability.set(c.id, existing);
-      seenThisFrame.add(c.id);
-    });
-
-    // Drop stale entries whose last detection is too old (controls how long
-    // unstable or disappeared detections influence the visualization).
-    detectionStability.forEach((state, id) => {
-      if (nowTime - state.lastSeen > detectionStabilityTimeoutMs) {
-        detectionStability.delete(id);
-      }
-    });
-  }
-
-  // Only forward detections that have reached the required stability.
-  const stableCurrent = current.filter((c) => {
-    const state = detectionStability.get(c.id);
-    if (!state) {
-      // If we have no state (e.g. just created and timeout is 0), require at least 1 frame.
-      return minConsecutiveDetections <= 1;
-    }
-    return state.count >= minConsecutiveDetections;
-  });
-
-  // Build a temporally fused set of centers for the tracker:
-  // use stable detections plus, optionally, recent ID regions for IDs
-  // that temporarily disappeared but are still within the fusion window.
-  const fusedForTracker = [...stableCurrent];
-
-  if (detectionFusionWindowMs > 0) {
-    idRegions.forEach((region, id) => {
-      const state = detectionStability.get(id);
-      if (!state) return;
-      // Skip if we already have a real detection for this ID in this frame
-      if (seenThisFrame.has(id)) return;
-      // Only fuse if the last *real* detection is recent enough
-      if (nowTime - state.lastSeen > detectionFusionWindowMs) return;
-
-      fusedForTracker.push({
-        prediction: null,
-        x: region.x,
-        y: region.y,
-        id
-      });
-    });
-  }
-
-  // Feed fused, temporally consistent centers into the physics-based dot tracker
+  // Feed detections into the physics-based dot tracker
   dotTracker.updateTargetsFromCenters(
-    fusedForTracker.map((c) => ({ id: c.id, x: c.x, y: c.y })),
+    current.map((c) => ({ id: c.id, x: c.x, y: c.y })),
     nowTime
   );
   dotTracker.step(deltaMs);
@@ -1375,13 +1237,13 @@ async function main() {
   const maxDetectionsInput = document.getElementById("max-detections");
   const contrastFactorInput = document.getElementById("contrast-factor");
   const brightnessFactorInput = document.getElementById("brightness-factor");
+  const baseResolutionScaleInput = document.getElementById("base-resolution-scale");
+  const roiRefinementRegionsInput = document.getElementById("roi-refinement-regions");
+  const roiRefinementScaleInput = document.getElementById("roi-refinement-scale");
   const tickRateInput = document.getElementById("tick-rate");
   const dotPersistenceInput = document.getElementById("dot-persistence");
   const dotHistoryLengthInput = document.getElementById("dot-history-length");
   const dotHistorySmoothingInput = document.getElementById("dot-history-smoothing");
-  const minConsecutiveDetectionsInput = document.getElementById("min-consecutive-detections");
-  const detectionStabilityTimeoutInput = document.getElementById("detection-stability-timeout");
-  const detectionFusionWindowInput = document.getElementById("detection-fusion-window");
   const resetCounterBtn = document.getElementById("reset-counter-btn");
   const deleteLinesBtn = document.getElementById("delete-lines-btn");
   const controlsEl = document.getElementById("controls");
@@ -1410,13 +1272,19 @@ async function main() {
   const brightnessFactorValueEl = document.getElementById(
     "brightness-factor-value"
   );
+  const baseResolutionScaleValueEl = document.getElementById(
+    "base-resolution-scale-value"
+  );
+  const roiRefinementRegionsValueEl = document.getElementById(
+    "roi-refinement-regions-value"
+  );
+  const roiRefinementScaleValueEl = document.getElementById(
+    "roi-refinement-scale-value"
+  );
   const tickRateValueEl = document.getElementById("tick-rate-value");
   const dotPersistenceValueEl = document.getElementById("dot-persistence-value");
   const dotHistoryLengthValueEl = document.getElementById("dot-history-length-value");
   const dotHistorySmoothingValueEl = document.getElementById("dot-history-smoothing-value");
-  const minConsecutiveDetectionsValueEl = document.getElementById("min-consecutive-detections-value");
-  const detectionStabilityTimeoutValueEl = document.getElementById("detection-stability-timeout-value");
-  const detectionFusionWindowValueEl = document.getElementById("detection-fusion-window-value");
 
   if (purpleSizeInput) {
     const update = () => {
@@ -1560,6 +1428,42 @@ async function main() {
     update();
   }
 
+  if (baseResolutionScaleInput) {
+    const update = () => {
+      const raw = parseFloat(baseResolutionScaleInput.value);
+      const safe = Number.isFinite(raw) ? Math.min(1, Math.max(0.2, raw)) : baseResolutionScale;
+      baseResolutionScale = safe;
+      if (baseResolutionScaleValueEl)
+        baseResolutionScaleValueEl.textContent = safe.toFixed(2);
+    };
+    baseResolutionScaleInput.addEventListener("input", update);
+    update();
+  }
+
+  if (roiRefinementRegionsInput) {
+    const update = () => {
+      const raw = parseInt(roiRefinementRegionsInput.value, 10);
+      const safe = Number.isFinite(raw) ? Math.max(0, Math.min(10, raw)) : roiRefinementRegions;
+      roiRefinementRegions = safe;
+      if (roiRefinementRegionsValueEl)
+        roiRefinementRegionsValueEl.textContent = `${safe}`;
+    };
+    roiRefinementRegionsInput.addEventListener("input", update);
+    update();
+  }
+
+  if (roiRefinementScaleInput) {
+    const update = () => {
+      const raw = parseFloat(roiRefinementScaleInput.value);
+      const safe = Number.isFinite(raw) ? Math.max(1, Math.min(3, raw)) : roiRefinementScale;
+      roiRefinementScale = safe;
+      if (roiRefinementScaleValueEl)
+        roiRefinementScaleValueEl.textContent = safe.toFixed(2);
+    };
+    roiRefinementScaleInput.addEventListener("input", update);
+    update();
+  }
+
   if (tickRateInput) {
     const update = () => {
       const val = parseInt(tickRateInput.value, 10);
@@ -1610,45 +1514,6 @@ async function main() {
     dotHistorySmoothingInput.addEventListener("input", () => {
       update();
     });
-    update();
-  }
-
-  if (minConsecutiveDetectionsInput) {
-    const update = () => {
-      const val = parseInt(minConsecutiveDetectionsInput.value, 10);
-      const safeVal = Number.isFinite(val) ? Math.max(1, Math.min(10, val)) : minConsecutiveDetections;
-      minConsecutiveDetections = safeVal;
-      if (minConsecutiveDetectionsValueEl) {
-        minConsecutiveDetectionsValueEl.textContent = `${safeVal}`;
-      }
-    };
-    minConsecutiveDetectionsInput.addEventListener("input", update);
-    update();
-  }
-
-  if (detectionStabilityTimeoutInput) {
-    const update = () => {
-      const val = parseInt(detectionStabilityTimeoutInput.value, 10);
-      const safeVal = Number.isFinite(val) ? Math.max(0, Math.min(5000, val)) : detectionStabilityTimeoutMs;
-      detectionStabilityTimeoutMs = safeVal;
-      if (detectionStabilityTimeoutValueEl) {
-        detectionStabilityTimeoutValueEl.textContent = `${safeVal}`;
-      }
-    };
-    detectionStabilityTimeoutInput.addEventListener("input", update);
-    update();
-  }
-
-  if (detectionFusionWindowInput) {
-    const update = () => {
-      const val = parseInt(detectionFusionWindowInput.value, 10);
-      const safeVal = Number.isFinite(val) ? Math.max(0, Math.min(5000, val)) : detectionFusionWindowMs;
-      detectionFusionWindowMs = safeVal;
-      if (detectionFusionWindowValueEl) {
-        detectionFusionWindowValueEl.textContent = `${safeVal}`;
-      }
-    };
-    detectionFusionWindowInput.addEventListener("input", update);
     update();
   }
 
