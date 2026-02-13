@@ -55,6 +55,35 @@ let lineWidth = 12; // controls main line width
 let dotSizeMultiplier = 3.5; // controls dot radius scaling
 let detectionSquareMultiplier = 4; // controls blue "no count" square size
 
+// Detection configuration tuned for far-away full bodies
+const detectionConfig = {
+  baseCanvasWidth: 640,
+  baseCanvasHeight: 360,
+  // Higher max detections because we aggregate across tiles
+  maxDetectionsPerTile: 5,
+  scoreThreshold: 0.35,
+  iouThreshold: 0.4,
+  // Multi-scale tiles: full frame + coarse grid crops for zoomed-in views
+  gridRows: 2,
+  gridCols: 2,
+  gridOverlap: 0.25
+};
+
+let offscreenCanvas = null;
+let offscreenCtx = null;
+
+function ensureOffscreenCanvas() {
+  if (!offscreenCanvas) {
+    offscreenCanvas = document.createElement("canvas");
+    offscreenCanvas.width = detectionConfig.baseCanvasWidth;
+    offscreenCanvas.height = detectionConfig.baseCanvasHeight;
+    offscreenCtx = offscreenCanvas.getContext("2d", {
+      willReadFrequently: false
+    });
+    offscreenCtx.imageSmoothingEnabled = true;
+  }
+}
+
 function stopMediaStream(s) {
   if (!s) return;
   s.getTracks().forEach((t) => {
@@ -76,8 +105,8 @@ async function setupCamera() {
     const cameraStream = await navigator.mediaDevices.getUserMedia({
       video: {
         facingMode: "environment",
-        width: { ideal: 1280 },
-        height: { ideal: 720 }
+        width: { ideal: 1920 },
+        height: { ideal: 1080 }
       },
       audio: false
     });
@@ -366,7 +395,8 @@ window.addEventListener("resize", () => {
 });
 
 async function loadModel() {
-  model = await cocoSsd.load({ base: "lite_mobilenet_v2" });
+  // Use the heavier, more accurate backbone for better far-range detection
+  model = await cocoSsd.load({ base: "mobilenet_v2" });
 }
 
 async function setSource(source) {
@@ -453,6 +483,188 @@ function drawLinesIfAny() {
     ctx.strokeStyle = "rgba(0, 180, 255, 0.9)";
     ctx.stroke();
   }
+}
+
+// --- Multi-scale, security-camera-style detection utilities ---
+
+/**
+ * Build a list of crops (in video pixel coordinates) that cover the frame
+ * with some overlap so far-away people occupy more of each crop.
+ */
+function buildDetectionCrops(videoWidth, videoHeight) {
+  const crops = [];
+
+  // Always include the full frame as a coarse pass
+  crops.push({
+    x: 0,
+    y: 0,
+    width: videoWidth,
+    height: videoHeight,
+    scaleTag: "full"
+  });
+
+  const rows = detectionConfig.gridRows;
+  const cols = detectionConfig.gridCols;
+  const overlap = detectionConfig.gridOverlap;
+
+  const tileWidth = videoWidth / cols;
+  const tileHeight = videoHeight / rows;
+  const stepX = tileWidth * (1 - overlap);
+  const stepY = tileHeight * (1 - overlap);
+
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      const startX = Math.max(
+        0,
+        Math.min(videoWidth - tileWidth, col * stepX)
+      );
+      const startY = Math.max(
+        0,
+        Math.min(videoHeight - tileHeight, row * stepY)
+      );
+      crops.push({
+        x: startX,
+        y: startY,
+        width: tileWidth,
+        height: tileHeight,
+        scaleTag: `grid-${row}-${col}`
+      });
+    }
+  }
+
+  return crops;
+}
+
+/**
+ * Basic IoU between two [x, y, w, h] boxes in the same coordinate space.
+ */
+function iou(boxA, boxB) {
+  const [ax, ay, aw, ah] = boxA;
+  const [bx, by, bw, bh] = boxB;
+
+  const x1 = Math.max(ax, bx);
+  const y1 = Math.max(ay, by);
+  const x2 = Math.min(ax + aw, bx + bw);
+  const y2 = Math.min(ay + ah, by + bh);
+
+  const interW = Math.max(0, x2 - x1);
+  const interH = Math.max(0, y2 - y1);
+  const interArea = interW * interH;
+
+  if (interArea <= 0) return 0;
+
+  const areaA = aw * ah;
+  const areaB = bw * bh;
+  return interArea / (areaA + areaB - interArea);
+}
+
+/**
+ * Non-maximum suppression for global predictions to avoid duplicates
+ * from overlapping tiles and full-frame detection.
+ */
+function nonMaxSuppression(predictions) {
+  const sorted = [...predictions].sort((a, b) => b.score - a.score);
+  const kept = [];
+
+  for (let i = 0; i < sorted.length; i++) {
+    const candidate = sorted[i];
+    let shouldKeep = true;
+
+    for (let j = 0; j < kept.length; j++) {
+      const existing = kept[j];
+      if (iou(candidate.bbox, existing.bbox) > detectionConfig.iouThreshold) {
+        shouldKeep = false;
+        break;
+      }
+    }
+
+    if (shouldKeep) {
+      kept.push(candidate);
+    }
+  }
+
+  return kept;
+}
+
+/**
+ * Run multi-scale tiled detection on the current video frame, returning
+ * a merged list of predictions in *video coordinate space*.
+ */
+async function runMultiScaleDetection() {
+  if (!model || video.readyState < 2) return [];
+
+  const videoWidth = video.videoWidth;
+  const videoHeight = video.videoHeight;
+  if (!videoWidth || !videoHeight) return [];
+
+  ensureOffscreenCanvas();
+
+  const canvasW = detectionConfig.baseCanvasWidth;
+  const canvasH = detectionConfig.baseCanvasHeight;
+
+  const crops = buildDetectionCrops(videoWidth, videoHeight);
+  const allPredictionsGlobal = [];
+
+  for (let i = 0; i < crops.length; i++) {
+    const crop = crops[i];
+    const { x, y, width, height } = crop;
+
+    // Draw the crop into the offscreen canvas, scaled to a canonical size
+    offscreenCtx.save();
+    offscreenCtx.clearRect(0, 0, canvasW, canvasH);
+
+    // Mild contrast enhancement to help distant silhouettes
+    offscreenCtx.filter = "contrast(115%) brightness(105%)";
+    offscreenCtx.drawImage(
+      video,
+      x,
+      y,
+      width,
+      height,
+      0,
+      0,
+      canvasW,
+      canvasH
+    );
+    offscreenCtx.restore();
+
+    // Run detection on this zoomed region
+    let tilePredictions = [];
+    try {
+      tilePredictions = await model.detect(
+        offscreenCanvas,
+        detectionConfig.maxDetectionsPerTile
+      );
+    } catch (err) {
+      console.error("Detection error on tile:", err);
+      continue;
+    }
+
+    const scaleX = width / canvasW;
+    const scaleY = height / canvasH;
+
+    for (let p of tilePredictions) {
+      if (p.class !== "person") continue;
+      if (p.score < detectionConfig.scoreThreshold) continue;
+
+      const [bx, by, bw, bh] = p.bbox;
+
+      const globalX = x + bx * scaleX;
+      const globalY = y + by * scaleY;
+      const globalW = bw * scaleX;
+      const globalH = bh * scaleY;
+
+      allPredictionsGlobal.push({
+        ...p,
+        bbox: [globalX, globalY, globalW, globalH],
+        _tile: crop.scaleTag
+      });
+    }
+  }
+
+  if (allPredictionsGlobal.length === 0) return [];
+
+  return nonMaxSuppression(allPredictionsGlobal);
 }
 
 function drawCenters(predictions) {
@@ -717,7 +929,7 @@ async function detectFrame() {
   }
 
   try {
-    const predictions = await model.detect(video, 6);
+    const predictions = await runMultiScaleDetection();
     drawCenters(predictions);
   } catch (err) {
     console.error("Detection error:", err);
