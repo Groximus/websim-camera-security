@@ -19,7 +19,7 @@ let stream = null;
 let running = false;
 let currentSource = "camera"; // "camera" or "youtube"
 
- // Line tools and line placement
+// Line tools and line placement
 const lineTools = []; // { id, color, crossings, personsOnLine, lastCountTimeById, lastCountInfoById }
 let activeToolId = 1;
 let lineToolActive = false;
@@ -55,6 +55,17 @@ let lineWidth = 12; // controls main line width
 let dotSizeMultiplier = 3.5; // controls dot radius scaling
 let detectionSquareMultiplier = 4; // controls blue "no count" square size
 
+function stopMediaStream(s) {
+  if (!s) return;
+  s.getTracks().forEach((t) => {
+    try {
+      t.stop();
+    } catch (e) {
+      console.warn("Error stopping track", e);
+    }
+  });
+}
+
 async function setupCamera() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     console.error("Camera not supported");
@@ -62,7 +73,7 @@ async function setupCamera() {
   }
 
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
+    const cameraStream = await navigator.mediaDevices.getUserMedia({
       video: {
         facingMode: "environment",
         width: { ideal: 1280 },
@@ -71,6 +82,8 @@ async function setupCamera() {
       audio: false
     });
 
+    stopMediaStream(stream);
+    stream = cameraStream;
     video.srcObject = stream;
 
     return new Promise((resolve) => {
@@ -81,6 +94,40 @@ async function setupCamera() {
     });
   } catch (err) {
     console.error("Error accessing camera:", err);
+  }
+}
+
+async function setupScreenCapture() {
+  if (
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.getDisplayMedia !== "function"
+  ) {
+    console.error(
+      "Screen capture (getDisplayMedia) is not supported in this browser."
+    );
+    return;
+  }
+
+  try {
+    const displayStream = await navigator.mediaDevices.getDisplayMedia({
+      video: {
+        frameRate: { ideal: 30, max: 60 }
+      },
+      audio: false
+    });
+
+    stopMediaStream(stream);
+    stream = displayStream;
+    video.srcObject = stream;
+
+    return new Promise((resolve) => {
+      video.onloadedmetadata = () => {
+        resizeCanvas();
+        resolve();
+      };
+    });
+  } catch (err) {
+    console.error("Error accessing screen capture:", err);
   }
 }
 
@@ -322,7 +369,7 @@ async function loadModel() {
   model = await cocoSsd.load({ base: "lite_mobilenet_v2" });
 }
 
-function setSource(source) {
+async function setSource(source) {
   currentSource = source;
 
   if (deviceCameraBtn && youtubeLiveBtn) {
@@ -335,24 +382,17 @@ function setSource(source) {
     }
   }
 
+  // Always render overlay on top of the active video element
+  if (video) video.style.display = "block";
+  if (overlay) overlay.style.display = "block";
+  // Hide the iframe to avoid recursive capture / confusion
+  if (youtubeFrame) youtubeFrame.style.display = "none";
+
   if (source === "camera") {
-    if (video) video.style.display = "block";
-    if (overlay) overlay.style.display = "block";
-    if (youtubeFrame) youtubeFrame.style.display = "none";
-
-    // Ensure camera is running
-    if (!stream) {
-      setupCamera().catch((e) => console.error(e));
-    }
+    await setupCamera();
   } else if (source === "youtube") {
-    // Show YouTube feed under the same overlay while the hidden camera
-    // continues providing frames for detection.
-    if (video) video.style.display = "none";
-    if (overlay) overlay.style.display = "block";
-    if (youtubeFrame) youtubeFrame.style.display = "block";
-
-    // Do NOT stop the camera stream here; TensorFlow keeps using it
-    // for detection even while YouTube is visible.
+    // Use screen capture as a robust workaround to get frames from YouTube Live.
+    await setupScreenCapture();
   }
 }
 
@@ -364,8 +404,7 @@ function pointToSegmentDistance(px, py, x1, y1, x2, y2) {
     const ddy = py - y1;
     return Math.sqrt(ddx * ddx + ddy * ddy);
   }
-  const t =
-    ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy);
+  const t = ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy);
   const clampedT = Math.max(0, Math.min(1, t));
   const projX = x1 + clampedT * dx;
   const projY = y1 + clampedT * dy;
@@ -755,7 +794,6 @@ function setupLineToolManagement() {
 }
 
 async function main() {
-  await setupCamera();
   await tf.ready();
   await loadModel();
 
@@ -783,16 +821,16 @@ async function main() {
   const purpleDurationValueEl = document.getElementById(
     "purple-duration-value"
   );
-  const lineCooldownValueEl = document.getElementById(
-    "line-cooldown-value"
-  );
+  const lineCooldownValueEl = document.getElementById("line-cooldown-value");
 
   if (purpleSizeInput) {
     const update = () => {
-      if (purpleSizeValueEl) purpleSizeValueEl.textContent = purpleSizeInput.value;
+      if (purpleSizeValueEl)
+        purpleSizeValueEl.textContent = purpleSizeInput.value;
     };
     purpleSizeInput.addEventListener("input", (e) => {
-      purpleSizeMultiplier = parseFloat(e.target.value) || purpleSizeMultiplier;
+      purpleSizeMultiplier =
+        parseFloat(e.target.value) || purpleSizeMultiplier;
       update();
     });
     update();
@@ -822,7 +860,8 @@ async function main() {
 
   if (squareSizeInput) {
     const update = () => {
-      if (squareSizeValueEl) squareSizeValueEl.textContent = squareSizeInput.value;
+      if (squareSizeValueEl)
+        squareSizeValueEl.textContent = squareSizeInput.value;
     };
     squareSizeInput.addEventListener("input", (e) => {
       detectionSquareMultiplier =
@@ -835,7 +874,8 @@ async function main() {
   if (detectionDurationInput) {
     const update = () => {
       if (detectionDurationValueEl)
-        detectionDurationValueEl.textContent = detectionDurationInput.value;
+        detectionDurationValueEl.textContent =
+          detectionDurationInput.value;
       detectionDurationMs =
         (parseFloat(detectionDurationInput.value) || 0) * 1000;
     };
@@ -909,7 +949,9 @@ async function main() {
     });
   }
 
+  // Start on camera by default
   setSource("camera");
+
   running = true;
   detectFrame();
 }
