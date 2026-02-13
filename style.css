@@ -219,3 +219,25 @@ body {
 #camera-controls button.active-source {
   background: rgba(0, 200, 120, 0.95);
 }
+
+.hidden {
+  display: none !important;
+}
+
+#toggle-ui-btn {
+  position: fixed;
+  bottom: 10px;
+  right: 10px;
+  padding: 6px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: none;
+  background: rgba(40, 40, 40, 0.95);
+  color: #fff;
+  cursor: pointer;
+  z-index: 10;
+}
+
+#toggle-ui-btn:active {
+  background: rgba(80, 80, 80, 0.95);
+}

@@ -13,6 +13,7 @@ const deleteLineToolBtn = document.getElementById("delete-line-tool-btn");
 const deviceCameraBtn = document.getElementById("device-camera-btn");
 const youtubeLiveBtn = document.getElementById("youtube-live-btn");
 const youtubeFrame = document.getElementById("youtube-frame");
+const toggleUiBtn = document.getElementById("toggle-ui-btn");
 
 let model = null;
 let stream = null;
