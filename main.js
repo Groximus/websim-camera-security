@@ -1,4 +1,7 @@
-<<<<<<< SEARCH
+import * as tf from "@tensorflow/tfjs";
+import * as cocoSsd from "@tensorflow-models/coco-ssd";
+import Hls from "hls.js";
+
 const video = document.getElementById("video");
 const overlay = document.getElementById("overlay");
 const ctx = overlay.getContext("2d", { willReadFrequently: false });
@@ -8,17 +11,158 @@ const topButtons = document.getElementById("top-buttons");
 const counterContainerEl = document.getElementById("counter");
 const newLineToolBtn = document.getElementById("new-line-tool-btn");
 const deleteLineToolBtn = document.getElementById("delete-line-tool-btn");
+const sourceCameraBtn = document.getElementById("source-camera-btn");
+const sourceYoutubeBtn = document.getElementById("source-youtube-btn");
 
-<<<<<<< SEARCH
-async function main() {
-  await setupCamera();
-  await tf.ready();
-  await loadModel();
+let model = null;
+let stream = null;
+let running = false;
+let hls = null;
 
-  setupLineToolManagement();
-  setupLineTool();
+ // Line tools and line placement
+const lineTools = []; // { id, color, crossings, personsOnLine, lastCountTimeById, lastCountInfoById }
+let activeToolId = 1;
+let lineToolActive = false;
+let eraseToolActive = false;
+let linePoints = [];
+let lineSegments = []; // array of { p1: {x,y}, p2: {x,y}, toolId }
+let hoveredLine = { index: -1, toolId: null };
+const toolButtons = new Map();
+const toolColors = [
+  "#00B4FF",
+  "#FFB400",
+  "#FF4080",
+  "#40FF80",
+  "#FF7040",
+  "#A040FF",
+  "#40E0D0"
+];
 
-<<<<<<< SEARCH
+// ID / tracking
+let personsOnLineGlobalKeyCounter = 0;
+let idRegions = new Map(); // id -> { x, y, width, height, lastSeen }
+let nextPersonId = 1;
+let freeIds = []; // pool of reusable IDs whose purple regions have expired
+
+// Durations & cooldown (global for all tools)
+let detectionDurationMs = 3000; // ms the blue "no count" square stays active
+let purpleRegionDurationMs = 5000; // ms the purple ID region stays after last seen
+let lineCooldownMs = 2000; // ms cooldown between counts per ID
+
+// UI-controlled sizing parameters
+let purpleSizeMultiplier = 4; // controls purple rectangle size
+let lineWidth = 12; // controls main line width
+let dotSizeMultiplier = 3.5; // controls dot radius scaling
+let detectionSquareMultiplier = 4; // controls blue "no count" square size
+
+async function enableCamera() {
+  // Cleanup HLS if active
+  if (hls) {
+    hls.destroy();
+    hls = null;
+  }
+  video.src = "";
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    console.error("Camera not supported");
+    return;
+  }
+
+  try {
+    if (stream) {
+      stream.getTracks().forEach(track => track.stop());
+    }
+    
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: "environment",
+        width: { ideal: 1280 },
+        height: { ideal: 720 }
+      },
+      audio: false
+    });
+
+    video.srcObject = stream;
+    // video.play() is needed if autoplay doesn't trigger on stream switch
+    video.play().catch(e => console.log("Autoplay blocked", e));
+
+    return new Promise((resolve) => {
+      video.onloadedmetadata = () => {
+        resizeCanvas();
+        resolve();
+      };
+    });
+  } catch (err) {
+    console.error("Error accessing camera:", err);
+  }
+}
+
+async function enableYouTube() {
+  // Stop camera stream if active
+  if (stream) {
+    stream.getTracks().forEach(track => track.stop());
+    stream = null;
+  }
+  video.srcObject = null;
+
+  if (hls) {
+    hls.destroy();
+  }
+
+  // Piped API to get HLS manifest for the YouTube ID
+  // Jackson Hole Town Square ID: JJpIxHmP6jo
+  const videoId = "JJpIxHmP6jo";
+  const apiUrl = `https://pipedapi.kavin.rocks/streams/${videoId}`;
+
+  try {
+    const res = await fetch(apiUrl);
+    const data = await res.json();
+    
+    if (!data.hls) {
+      alert("Could not retrieve live stream. Please try again later.");
+      return;
+    }
+
+    if (Hls.isSupported()) {
+      hls = new Hls();
+      hls.loadSource(data.hls);
+      hls.attachMedia(video);
+      hls.on(Hls.Events.MANIFEST_PARSED, function() {
+        video.play().catch(e => console.log("Autoplay blocked", e));
+        resizeCanvas();
+      });
+    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+      // Native HLS support (Safari)
+      video.src = data.hls;
+      video.addEventListener('loadedmetadata', function() {
+        video.play();
+        resizeCanvas();
+      });
+    }
+  } catch (err) {
+    console.error("Error fetching YouTube stream:", err);
+    alert("Error connecting to YouTube Live stream proxy.");
+  }
+}
+
+function setupSourceControl() {
+  if (sourceCameraBtn && sourceYoutubeBtn) {
+    sourceCameraBtn.addEventListener("click", () => {
+      if (sourceCameraBtn.classList.contains("active")) return;
+      sourceCameraBtn.classList.add("active");
+      sourceYoutubeBtn.classList.remove("active");
+      enableCamera();
+    });
+
+    sourceYoutubeBtn.addEventListener("click", () => {
+      if (sourceYoutubeBtn.classList.contains("active")) return;
+      sourceYoutubeBtn.classList.add("active");
+      sourceCameraBtn.classList.remove("active");
+      enableYouTube();
+    });
+  }
+}
+
 function resizeCanvas() {
   const dpr = window.devicePixelRatio || 1;
 
@@ -30,7 +174,548 @@ function resizeCanvas() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 
-<<<<<<< SEARCH
+function renderCounters() {
+  if (!counterContainerEl) return;
+  if (lineTools.length === 0) {
+    counterContainerEl.textContent = "";
+    return;
+  }
+  const parts = lineTools.map(
+    (tool) =>
+      `<span style="color:${tool.color}">Count ${tool.id}: ${tool.crossings}</span>`
+  );
+  counterContainerEl.innerHTML = parts.join("&nbsp;&nbsp;&nbsp;");
+}
+
+function getActiveTool() {
+  return lineTools.find((t) => t.id === activeToolId) || lineTools[0];
+}
+
+function setActiveTool(toolId) {
+  activeToolId = toolId;
+
+  // Update active state of the small tool selector buttons
+  toolButtons.forEach((btn, id) => {
+    if (id === toolId) {
+      btn.classList.add("active-tool");
+    } else {
+      btn.classList.remove("active-tool");
+    }
+  });
+
+  // Update the main line tool button label to match the selected tool
+  if (lineToolBtn) {
+    lineToolBtn.textContent = `Line tool ${toolId}`;
+  }
+}
+
+function createToolButton(tool) {
+  if (!topButtons) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = `Tool ${tool.id}`;
+  btn.classList.add("line-tool-selector");
+  btn.style.borderBottom = `3px solid ${tool.color}`;
+  btn.style.color = tool.color;
+  topButtons.appendChild(btn);
+  toolButtons.set(tool.id, btn);
+
+  btn.addEventListener("click", () => {
+    setActiveTool(tool.id);
+    // turning off drawing/erase modes when switching tools keeps it simple
+    lineToolActive = false;
+    eraseToolActive = false;
+    if (lineToolBtn) lineToolBtn.classList.remove("active");
+    if (eraseToolBtn) eraseToolBtn.classList.remove("active");
+    overlay.style.cursor = "default";
+  });
+}
+
+function getCanvasCoordinates(evt) {
+  const rect = overlay.getBoundingClientRect();
+  const clientX =
+    evt.touches && evt.touches.length ? evt.touches[0].clientX : evt.clientX;
+  const clientY =
+    evt.touches && evt.touches.length ? evt.touches[0].clientY : evt.clientY;
+
+  const xInElement = clientX - rect.left;
+  const yInElement = clientY - rect.top;
+
+  const videoWidth = video.videoWidth;
+  const videoHeight = video.videoHeight;
+  if (!videoWidth || !videoHeight) return null;
+
+  const scale = Math.max(rect.width / videoWidth, rect.height / videoHeight);
+  const displayedWidth = videoWidth * scale;
+  const displayedHeight = videoHeight * scale;
+  const offsetX = (rect.width - displayedWidth) / 2;
+  const offsetY = (rect.height - displayedHeight) / 2;
+
+  const x = (xInElement - offsetX) / scale;
+  const y = (yInElement - offsetY) / scale;
+
+  return { x, y };
+}
+
+function handleLineToolPointer(evt) {
+  if (!lineToolActive) return;
+  evt.preventDefault();
+
+  const point = getCanvasCoordinates(evt);
+  if (!point) return;
+
+  linePoints.push(point);
+
+  if (linePoints.length === 2) {
+    const newSegment = {
+      p1: linePoints[0],
+      p2: linePoints[1],
+      toolId: activeToolId
+    };
+    lineSegments.push(newSegment);
+    linePoints = [];
+    const tool = getActiveTool();
+    if (tool) {
+      tool.personsOnLine.clear();
+    }
+    lineToolActive = false;
+    lineToolBtn.classList.remove("active");
+    overlay.style.cursor = "default";
+  }
+}
+
+function setupLineTool() {
+  if (lineToolBtn) {
+    lineToolBtn.addEventListener("click", () => {
+      lineToolActive = !lineToolActive;
+      if (lineToolActive) {
+        eraseToolActive = false;
+        if (eraseToolBtn) eraseToolBtn.classList.remove("active");
+        linePoints = [];
+        const tool = getActiveTool();
+        if (tool) {
+          tool.personsOnLine.clear();
+        }
+        overlay.style.cursor = "crosshair";
+        lineToolBtn.classList.add("active");
+      } else {
+        lineToolBtn.classList.remove("active");
+        overlay.style.cursor = "default";
+      }
+    });
+  }
+
+  if (eraseToolBtn) {
+    eraseToolBtn.addEventListener("click", () => {
+      eraseToolActive = !eraseToolActive;
+      hoveredLine.index = -1;
+      hoveredLine.toolId = null;
+      if (eraseToolActive) {
+        lineToolActive = false;
+        linePoints = [];
+        if (lineToolBtn) lineToolBtn.classList.remove("active");
+        overlay.style.cursor = "pointer";
+        eraseToolBtn.classList.add("active");
+      } else {
+        overlay.style.cursor = "default";
+        eraseToolBtn.classList.remove("active");
+      }
+    });
+  }
+
+  overlay.addEventListener("click", (evt) => {
+    if (lineToolActive) {
+      handleLineToolPointer(evt);
+    } else if (eraseToolActive) {
+      if (hoveredLine.index >= 0 && hoveredLine.index < lineSegments.length) {
+        const removed = lineSegments.splice(hoveredLine.index, 1)[0];
+        hoveredLine.index = -1;
+        hoveredLine.toolId = null;
+        const tool = lineTools.find((t) => t.id === removed.toolId);
+        if (tool) {
+          tool.personsOnLine.clear();
+        }
+      }
+    }
+  });
+
+  overlay.addEventListener(
+    "touchstart",
+    (evt) => {
+      if (lineToolActive) {
+        handleLineToolPointer(evt);
+      }
+    },
+    {
+      passive: false
+    }
+  );
+
+  overlay.addEventListener("mousemove", (evt) => {
+    if (!eraseToolActive || lineSegments.length === 0) {
+      if (hoveredLine.index !== -1) {
+        hoveredLine.index = -1;
+        hoveredLine.toolId = null;
+      }
+      return;
+    }
+    const point = getCanvasCoordinates(evt);
+    if (!point) return;
+
+    const { x, y } = point;
+    let nearestIndex = -1;
+    let nearestDist = Infinity;
+
+    for (let i = 0; i < lineSegments.length; i++) {
+      const seg = lineSegments[i];
+      const dist = pointToSegmentDistance(
+        x,
+        y,
+        seg.p1.x,
+        seg.p1.y,
+        seg.p2.x,
+        seg.p2.y
+      );
+      if (dist < nearestDist) {
+        nearestDist = dist;
+        nearestIndex = i;
+      }
+    }
+
+    const threshold = 20;
+    if (nearestDist <= threshold) {
+      hoveredLine.index = nearestIndex;
+      hoveredLine.toolId = lineSegments[nearestIndex].toolId;
+    } else {
+      hoveredLine.index = -1;
+      hoveredLine.toolId = null;
+    }
+  });
+}
+
+window.addEventListener("resize", () => {
+  resizeCanvas();
+});
+
+async function loadModel() {
+  model = await cocoSsd.load({ base: "lite_mobilenet_v2" });
+}
+
+function pointToSegmentDistance(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  if (dx === 0 && dy === 0) {
+    const ddx = px - x1;
+    const ddy = py - y1;
+    return Math.sqrt(ddx * ddx + ddy * ddy);
+  }
+  const t =
+    ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy);
+  const clampedT = Math.max(0, Math.min(1, t));
+  const projX = x1 + clampedT * dx;
+  const projY = y1 + clampedT * dy;
+  const ddx = px - projX;
+  const ddy = py - projY;
+  return Math.sqrt(ddx * ddx + ddy * ddy);
+}
+
+function drawLinesIfAny() {
+  if (lineSegments && lineSegments.length > 0) {
+    lineSegments.forEach((segment, index) => {
+      const { p1, p2, toolId } = segment;
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.lineWidth = lineWidth;
+
+      const tool = lineTools.find((t) => t.id === toolId);
+      const baseColor = tool ? tool.color : "#00B4FF";
+
+      if (
+        eraseToolActive &&
+        index === hoveredLine.index &&
+        hoveredLine.toolId === toolId
+      ) {
+        ctx.strokeStyle = "rgba(255, 80, 80, 0.7)";
+      } else {
+        ctx.strokeStyle = baseColor;
+      }
+      ctx.stroke();
+    });
+  }
+
+  // Draw placeholder for the first point when placing a new line
+  if (lineToolActive && linePoints.length === 1) {
+    const dpr = window.devicePixelRatio || 1;
+    const { x, y } = linePoints[0];
+    const radius = Math.max(4, lineWidth * 0.4);
+
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(0, 180, 255, 0.4)";
+    ctx.fill();
+
+    ctx.lineWidth = 2 * dpr;
+    ctx.strokeStyle = "rgba(0, 180, 255, 0.9)";
+    ctx.stroke();
+  }
+}
+
+function drawCenters(predictions) {
+  ctx.clearRect(0, 0, overlay.width, overlay.height);
+
+  const videoWidth = video.videoWidth;
+  const videoHeight = video.videoHeight;
+  if (!videoWidth || !videoHeight) return;
+
+  const dpr = window.devicePixelRatio || 1;
+  const nowTime = performance.now();
+
+  const personPredictions = predictions.filter((p) => p.class === "person");
+
+  // Build current centers
+  const current = personPredictions.map((p) => {
+    const [x, y, width, height] = p.bbox;
+    const centerX = x + width / 2;
+    const centerY = y + height / 2;
+    return { prediction: p, x: centerX, y: centerY, id: null };
+  });
+
+  // Assign IDs based on staying inside existing ID regions
+  const usedIds = new Set();
+  current.forEach((c) => {
+    let bestId = null;
+    let bestDistSq = Infinity;
+
+    idRegions.forEach((region, id) => {
+      if (usedIds.has(id)) return;
+      if (nowTime - region.lastSeen > purpleRegionDurationMs) return;
+
+      const halfW = region.width / 2;
+      const halfH = region.height / 2;
+      const dx = c.x - region.x;
+      const dy = c.y - region.y;
+
+      if (Math.abs(dx) <= halfW && Math.abs(dy) <= halfH) {
+        const distSq = dx * dx + dy * dy;
+        if (distSq < bestDistSq) {
+          bestDistSq = distSq;
+          bestId = id;
+        }
+      }
+    });
+
+    if (bestId == null) {
+      if (freeIds.length > 0) {
+        let minIndex = 0;
+        let minValue = freeIds[0];
+        for (let i = 1; i < freeIds.length; i++) {
+          if (freeIds[i] < minValue) {
+            minValue = freeIds[i];
+            minIndex = i;
+          }
+        }
+        bestId = minValue;
+        freeIds.splice(minIndex, 1);
+      } else {
+        bestId = nextPersonId++;
+      }
+    }
+
+    usedIds.add(bestId);
+    c.id = bestId;
+  });
+
+  // Prepare new regions for this frame
+  const newIdRegions = new Map();
+
+  // For tracking current "on line" status per tool
+  const newCurrentlyOnLineByTool = new Map();
+  lineTools.forEach((tool) => {
+    newCurrentlyOnLineByTool.set(tool.id, new Set());
+  });
+
+  // Draw per-person items and handle counting
+  current.forEach((c) => {
+    const { x: centerX, y: centerY, id } = c;
+
+    const radius =
+      (Math.max(videoWidth, videoHeight) * 0.0025 + 1) * dpr * dotSizeMultiplier;
+
+    // Purple region around this dot used for ID consistency
+    const regionHalfSize = radius * purpleSizeMultiplier;
+    newIdRegions.set(id, {
+      x: centerX,
+      y: centerY,
+      width: regionHalfSize * 2,
+      height: regionHalfSize * 2,
+      lastSeen: nowTime
+    });
+
+    // Draw "no count" areas for this ID for each tool (blue squares)
+    lineTools.forEach((tool) => {
+      const lastInfo = tool.lastCountInfoById.get(id);
+      if (lastInfo) {
+        if (nowTime - lastInfo.createdAt <= detectionDurationMs) {
+          const { x: lx, y: ly, areaSize } = lastInfo;
+          const half = areaSize / 2;
+          ctx.beginPath();
+          ctx.lineWidth = 2 * dpr;
+          ctx.strokeStyle = "rgba(80, 160, 255, 0.9)";
+          ctx.rect(lx - half, ly - half, areaSize, areaSize);
+          ctx.stroke();
+        } else {
+          tool.lastCountInfoById.delete(id);
+        }
+      }
+    });
+
+    // Draw purple rectangle for ID region around the dot
+    ctx.beginPath();
+    ctx.lineWidth = 2 * dpr;
+    ctx.strokeStyle = "rgba(180, 80, 255, 0.95)";
+    ctx.rect(
+      centerX - regionHalfSize,
+      centerY - regionHalfSize,
+      regionHalfSize * 2,
+      regionHalfSize * 2
+    );
+    ctx.stroke();
+
+    // Determine which tools this person is near a line for
+    const nearToolIds = new Set();
+    if (lineSegments && lineSegments.length > 0) {
+      const threshold = radius * 1.4;
+      for (let i = 0; i < lineSegments.length; i++) {
+        const seg = lineSegments[i];
+        const dist = pointToSegmentDistance(
+          centerX,
+          centerY,
+          seg.p1.x,
+          seg.p1.y,
+          seg.p2.x,
+          seg.p2.y
+        );
+        if (dist <= threshold) {
+          nearToolIds.add(seg.toolId);
+        }
+      }
+    }
+
+    // Counting per tool
+    lineTools.forEach((tool) => {
+      const presenceKey = `${id}:${tool.id}`;
+      const currentlySet = newCurrentlyOnLineByTool.get(tool.id);
+
+      if (nearToolIds.has(tool.id)) {
+        currentlySet.add(presenceKey);
+        if (!tool.personsOnLine.has(presenceKey)) {
+          const now = nowTime;
+          const lastTime = tool.lastCountTimeById.get(id) || 0;
+
+          let movedEnough = true;
+          const lastInfoForMove = tool.lastCountInfoById.get(id);
+          if (
+            lastInfoForMove &&
+            nowTime - lastInfoForMove.createdAt <= detectionDurationMs
+          ) {
+            const dx = centerX - lastInfoForMove.x;
+            const dy = centerY - lastInfoForMove.y;
+            const distSq = dx * dx + dy * dy;
+            if (distSq < lastInfoForMove.minMove * lastInfoForMove.minMove) {
+              movedEnough = false;
+            }
+          }
+
+          if (now - lastTime >= lineCooldownMs && movedEnough) {
+            tool.personsOnLine.add(presenceKey);
+            tool.crossings += 1;
+            tool.lastCountTimeById.set(id, now);
+
+            const areaSize = radius * detectionSquareMultiplier;
+            const minMove = radius * 2;
+            tool.lastCountInfoById.set(id, {
+              x: centerX,
+              y: centerY,
+              minMove,
+              areaSize,
+              createdAt: now
+            });
+
+            renderCounters();
+          }
+        }
+      }
+    });
+
+    // Draw the dot
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(0, 220, 80, 0.85)";
+    ctx.fill();
+
+    ctx.lineWidth = 2 * dpr;
+    ctx.strokeStyle = "rgba(0, 255, 120, 0.9)";
+    ctx.stroke();
+
+    // ID label
+    const label = `ID: ${id}`;
+    ctx.font = `${12 * dpr}px system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+
+    const labelX = centerX + radius * 1.4;
+    const labelY = centerY;
+
+    ctx.lineWidth = 3 * dpr;
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.8)";
+    ctx.strokeText(label, labelX, labelY);
+
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(label, labelX, labelY);
+  });
+
+  // Draw lingering purple regions
+  idRegions.forEach((region, id) => {
+    if (newIdRegions.has(id)) return;
+    if (nowTime - region.lastSeen > purpleRegionDurationMs) return;
+
+    newIdRegions.set(id, region);
+
+    const { x, y, width, height } = region;
+    ctx.beginPath();
+    ctx.lineWidth = 2 * dpr;
+    ctx.strokeStyle = "rgba(180, 80, 255, 0.5)";
+    ctx.rect(x - width / 2, y - height / 2, width, height);
+    ctx.stroke();
+  });
+
+  // Release IDs whose regions expired
+  idRegions.forEach((region, id) => {
+    if (newIdRegions.has(id)) return;
+    if (nowTime - region.lastSeen <= purpleRegionDurationMs) return;
+    if (!freeIds.includes(id)) {
+      freeIds.push(id);
+    }
+  });
+
+  // Update personsOnLine sets based on current frame
+  lineTools.forEach((tool) => {
+    const currentlySet = newCurrentlyOnLineByTool.get(tool.id);
+    const toRemove = [];
+    tool.personsOnLine.forEach((key) => {
+      if (!currentlySet.has(key)) {
+        toRemove.push(key);
+      }
+    });
+    toRemove.forEach((key) => tool.personsOnLine.delete(key));
+  });
+
+  idRegions = newIdRegions;
+
+  drawLinesIfAny();
+}
+
 async function detectFrame() {
   if (!running || !model || video.readyState < 2) {
     requestAnimationFrame(detectFrame);
@@ -47,10 +732,216 @@ async function detectFrame() {
   requestAnimationFrame(detectFrame);
 }
 
-<<<<<<< SEARCH
-function drawCenters(predictions) {
-  ctx.clearRect(0, 0, overlay.width, overlay.height);
+function setupLineToolManagement() {
+  // Initial tool
+  const firstColor = toolColors[0 % toolColors.length];
+  const firstTool = {
+    id: 1,
+    color: firstColor,
+    crossings: 0,
+    personsOnLine: new Set(),
+    lastCountTimeById: new Map(),
+    lastCountInfoById: new Map()
+  };
+  lineTools.push(firstTool);
+  createToolButton(firstTool);
+  setActiveTool(1);
+  renderCounters();
 
-  const videoWidth = video.videoWidth;
-  const videoHeight = video.videoHeight;
-  if (!videoWidth || !videoHeight) return;
+  if (newLineToolBtn) {
+    newLineToolBtn.addEventListener("click", () => {
+      const newId = lineTools.length + 1;
+      const color = toolColors[(newId - 1) % toolColors.length];
+      const tool = {
+        id: newId,
+        color,
+        crossings: 0,
+        personsOnLine: new Set(),
+        lastCountTimeById: new Map(),
+        lastCountInfoById: new Map()
+      };
+      lineTools.push(tool);
+      createToolButton(tool);
+      setActiveTool(newId);
+      lineToolActive = false;
+      if (lineToolBtn) lineToolBtn.classList.remove("active");
+      overlay.style.cursor = "default";
+      renderCounters();
+    });
+  }
+
+  if (deleteLineToolBtn) {
+    deleteLineToolBtn.addEventListener("click", () => {
+      if (lineTools.length <= 1) {
+        return; // always keep at least one line tool
+      }
+      const removed = lineTools.pop();
+      // Remove all segments belonging to this tool
+      lineSegments = lineSegments.filter((seg) => seg.toolId !== removed.id);
+      hoveredLine.index = -1;
+      hoveredLine.toolId = null;
+
+      // Remove its button
+      const btn = toolButtons.get(removed.id);
+      if (btn && btn.parentNode) {
+        btn.parentNode.removeChild(btn);
+      }
+      toolButtons.delete(removed.id);
+
+      // Switch active tool to the last remaining
+      const lastTool = lineTools[lineTools.length - 1];
+      setActiveTool(lastTool.id);
+      lineToolActive = false;
+      if (lineToolBtn) lineToolBtn.classList.remove("active");
+      overlay.style.cursor = "default";
+      renderCounters();
+    });
+  }
+}
+
+async function main() {
+  await tf.ready();
+  await loadModel();
+
+  setupSourceControl();
+  await enableCamera(); // Default to camera
+
+  setupLineToolManagement();
+  setupLineTool();
+
+  // Hook up slider controls
+  const purpleSizeInput = document.getElementById("purple-size");
+  const lineWidthInput = document.getElementById("line-width");
+  const dotSizeInput = document.getElementById("dot-size");
+  const squareSizeInput = document.getElementById("square-size");
+  const detectionDurationInput = document.getElementById("detection-duration");
+  const purpleDurationInput = document.getElementById("purple-duration");
+  const lineCooldownInput = document.getElementById("line-cooldown");
+  const resetCounterBtn = document.getElementById("reset-counter-btn");
+  const deleteLinesBtn = document.getElementById("delete-lines-btn");
+
+  const purpleSizeValueEl = document.getElementById("purple-size-value");
+  const lineWidthValueEl = document.getElementById("line-width-value");
+  const dotSizeValueEl = document.getElementById("dot-size-value");
+  const squareSizeValueEl = document.getElementById("square-size-value");
+  const detectionDurationValueEl = document.getElementById(
+    "detection-duration-value"
+  );
+  const purpleDurationValueEl = document.getElementById(
+    "purple-duration-value"
+  );
+  const lineCooldownValueEl = document.getElementById(
+    "line-cooldown-value"
+  );
+
+  if (purpleSizeInput) {
+    const update = () => {
+      if (purpleSizeValueEl) purpleSizeValueEl.textContent = purpleSizeInput.value;
+    };
+    purpleSizeInput.addEventListener("input", (e) => {
+      purpleSizeMultiplier = parseFloat(e.target.value) || purpleSizeMultiplier;
+      update();
+    });
+    update();
+  }
+
+  if (lineWidthInput) {
+    const update = () => {
+      if (lineWidthValueEl) lineWidthValueEl.textContent = lineWidthInput.value;
+    };
+    lineWidthInput.addEventListener("input", (e) => {
+      lineWidth = parseFloat(e.target.value) || lineWidth;
+      update();
+    });
+    update();
+  }
+
+  if (dotSizeInput) {
+    const update = () => {
+      if (dotSizeValueEl) dotSizeValueEl.textContent = dotSizeInput.value;
+    };
+    dotSizeInput.addEventListener("input", (e) => {
+      dotSizeMultiplier = parseFloat(e.target.value) || dotSizeMultiplier;
+      update();
+    });
+    update();
+  }
+
+  if (squareSizeInput) {
+    const update = () => {
+      if (squareSizeValueEl) squareSizeValueEl.textContent = squareSizeInput.value;
+    };
+    squareSizeInput.addEventListener("input", (e) => {
+      detectionSquareMultiplier =
+        parseFloat(e.target.value) || detectionSquareMultiplier;
+      update();
+    });
+    update();
+  }
+
+  if (detectionDurationInput) {
+    const update = () => {
+      if (detectionDurationValueEl)
+        detectionDurationValueEl.textContent = detectionDurationInput.value;
+      detectionDurationMs =
+        (parseFloat(detectionDurationInput.value) || 0) * 1000;
+    };
+    detectionDurationInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (purpleDurationInput) {
+    const update = () => {
+      if (purpleDurationValueEl)
+        purpleDurationValueEl.textContent = purpleDurationInput.value;
+      purpleRegionDurationMs =
+        (parseFloat(purpleDurationInput.value) || 0) * 1000;
+    };
+    purpleDurationInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (lineCooldownInput) {
+    const update = () => {
+      if (lineCooldownValueEl)
+        lineCooldownValueEl.textContent = lineCooldownInput.value;
+      lineCooldownMs = (parseFloat(lineCooldownInput.value) || 0) * 1000;
+    };
+    lineCooldownInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (resetCounterBtn) {
+    resetCounterBtn.addEventListener("click", () => {
+      lineTools.forEach((tool) => {
+        tool.crossings = 0;
+        tool.personsOnLine.clear();
+        tool.lastCountTimeById.clear();
+        tool.lastCountInfoById.clear();
+      });
+      renderCounters();
+    });
+  }
+
+  if (deleteLinesBtn) {
+    deleteLinesBtn.addEventListener("click", () => {
+      lineSegments = [];
+      hoveredLine.index = -1;
+      hoveredLine.toolId = null;
+      lineTools.forEach((tool) => {
+        tool.personsOnLine.clear();
+      });
+    });
+  }
+
+  running = true;
+  detectFrame();
+}
+
+main().catch((e) => console.error(e));
