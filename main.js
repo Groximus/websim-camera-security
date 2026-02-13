@@ -49,11 +49,15 @@ let detectionDurationMs = 3000; // ms the blue "no count" square stays active
 let purpleRegionDurationMs = 5000; // ms the purple ID region stays after last seen
 let lineCooldownMs = 2000; // ms cooldown between counts per ID
 
-// Detection tuning parameters
+ // Detection tuning parameters
 let detectionThreshold = 0.25; // minimum score for person detection
 let maxDetections = 30; // maximum number of detections per frame
 let contrastFactor = 1.3; // contrast enhancement factor
 let brightnessFactor = 1.15; // brightness enhancement factor
+
+// Detection tick rate (ms between detection runs)
+let detectionIntervalMs = 80;
+let lastDetectionTime = 0;
 
 // UI-controlled sizing parameters
 let purpleSizeMultiplier = 4; // controls purple rectangle size
@@ -791,13 +795,21 @@ async function detectFrame() {
     return;
   }
 
-  try {
-    // Enhanced detection for security camera scenarios
-    const predictions = await performEnhancedDetection();
-    drawCenters(predictions);
-  } catch (err) {
-    console.error("Detection error:", err);
+  const now = performance.now();
+  let predictions = [];
+
+  if (now - lastDetectionTime >= detectionIntervalMs) {
+    lastDetectionTime = now;
+    try {
+      // Enhanced detection for security camera scenarios
+      predictions = await performEnhancedDetection();
+    } catch (err) {
+      console.error("Detection error:", err);
+    }
   }
+
+  // Always redraw overlay (lines, lingering regions, etc.)
+  drawCenters(predictions);
 
   requestAnimationFrame(detectFrame);
 }
@@ -890,6 +902,7 @@ async function main() {
   const maxDetectionsInput = document.getElementById("max-detections");
   const contrastFactorInput = document.getElementById("contrast-factor");
   const brightnessFactorInput = document.getElementById("brightness-factor");
+  const tickRateInput = document.getElementById("tick-rate");
   const resetCounterBtn = document.getElementById("reset-counter-btn");
   const deleteLinesBtn = document.getElementById("delete-lines-btn");
 
@@ -916,6 +929,7 @@ async function main() {
   const brightnessFactorValueEl = document.getElementById(
     "brightness-factor-value"
   );
+  const tickRateValueEl = document.getElementById("tick-rate-value");
 
   if (purpleSizeInput) {
     const update = () => {
@@ -1054,6 +1068,18 @@ async function main() {
         parseFloat(brightnessFactorInput.value) || brightnessFactor;
     };
     brightnessFactorInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (tickRateInput) {
+    const update = () => {
+      const val = parseInt(tickRateInput.value, 10);
+      if (tickRateValueEl) tickRateValueEl.textContent = `${val}`;
+      detectionIntervalMs = val || detectionIntervalMs;
+    };
+    tickRateInput.addEventListener("input", () => {
       update();
     });
     update();
