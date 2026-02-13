@@ -100,7 +100,7 @@ async function enableCamera() {
 async function enableYouTube() {
   // Stop camera stream if active
   if (stream) {
-    stream.getTracks().forEach(track => track.stop());
+    stream.getTracks().forEach((track) => track.stop());
     stream = null;
   }
   video.srcObject = null;
@@ -112,69 +112,103 @@ async function enableYouTube() {
 
   // Jackson Hole Town Square ID: JJpIxHmP6jo
   const videoId = "JJpIxHmP6jo";
-  
-  // List of Piped instances to try in order
+
+  // Extensive list of Piped instances to try in order
   const pipedInstances = [
-    "https://api.piped.video",
     "https://pipedapi.kavin.rocks",
+    "https://api.piped.video",
     "https://pipedapi.tokhmi.xyz",
     "https://pipedapi.moomoo.me",
-    "https://pa.il.ax"
+    "https://pa.il.ax",
+    "https://pipedapi.adminforge.de",
+    "https://pipedapi.smnz.de",
+    "https://pipedapi.astartes.nl",
+    "https://pipedapi.ducks.party",
+    "https://pipedapi.r4fo.com",
+    "https://api-piped.mha.fi",
+    "https://pipedapi.lunar.icu",
+    "https://pipedapi.osc-fr1.scalingo.io"
   ];
 
   let hlsUrl = null;
 
-  // Visual feedback for loading
-  const originalOpacity = overlay.style.opacity;
-  overlay.style.opacity = "0.5";
+  // Visual feedback for loading - use a temporary overlay text
+  const loadingDiv = document.createElement("div");
+  loadingDiv.style.position = "absolute";
+  loadingDiv.style.top = "50%";
+  loadingDiv.style.left = "50%";
+  loadingDiv.style.transform = "translate(-50%, -50%)";
+  loadingDiv.style.color = "#fff";
+  loadingDiv.style.background = "rgba(0,0,0,0.7)";
+  loadingDiv.style.padding = "10px 20px";
+  loadingDiv.style.borderRadius = "8px";
+  loadingDiv.style.zIndex = "100";
+  loadingDiv.textContent = "Connecting to Live Stream...";
+  document.getElementById("camera-container").appendChild(loadingDiv);
 
-  for (const instance of pipedInstances) {
-    // If user switched away during fetch, stop
-    if (!sourceYoutubeBtn.classList.contains("active")) {
-      overlay.style.opacity = originalOpacity || "";
-      return;
-    }
+  const updateLoadingText = (text) => {
+    if (loadingDiv) loadingDiv.textContent = text;
+  };
 
-    try {
-      console.log(`Trying Piped instance: ${instance}`);
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 6000); 
-      
-      const res = await fetch(`${instance}/streams/${videoId}`, {
-        signal: controller.signal
-      });
-      clearTimeout(timeoutId);
-      
-      if (!res.ok) throw new Error(`Status ${res.status}`);
-      const data = await res.json();
-      
-      if (data.hls) {
-        hlsUrl = data.hls;
-        console.log(`Success with ${instance}`);
-        break;
+  try {
+    for (const instance of pipedInstances) {
+      // If user switched away during fetch, stop
+      if (!sourceYoutubeBtn.classList.contains("active")) {
+        if (loadingDiv.parentNode) loadingDiv.parentNode.removeChild(loadingDiv);
+        return;
       }
-    } catch (err) {
-      console.warn(`Failed to fetch from ${instance}:`, err);
-    }
-  }
 
-  overlay.style.opacity = originalOpacity || "";
+      updateLoadingText(`Trying proxy: ${new URL(instance).hostname}...`);
+
+      try {
+        console.log(`Trying Piped instance: ${instance}`);
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 3500); // 3.5s timeout
+
+        const res = await fetch(`${instance}/streams/${videoId}`, {
+          signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
+
+        if (!res.ok) throw new Error(`Status ${res.status}`);
+        const data = await res.json();
+
+        if (data.hls) {
+          hlsUrl = data.hls;
+          console.log(`Success with ${instance}`);
+          break;
+        }
+      } catch (err) {
+        console.warn(`Failed to fetch from ${instance}:`, err);
+      }
+    }
+  } finally {
+    if (loadingDiv.parentNode) loadingDiv.parentNode.removeChild(loadingDiv);
+  }
 
   // Check again if user switched away
   if (!sourceYoutubeBtn.classList.contains("active")) return;
 
   if (!hlsUrl) {
-    alert("Could not retrieve live stream from any known proxy. YouTube might be blocking requests. Please try again later.");
+    alert(
+      "Could not retrieve live stream. All proxies failed. Please try again later or switch to camera."
+    );
+    // Fallback to camera so the app isn't broken
+    sourceCameraBtn.click();
     return;
   }
 
   try {
     if (Hls.isSupported()) {
-      hls = new Hls();
+      hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: true,
+        backBufferLength: 90
+      });
       hls.loadSource(hlsUrl);
       hls.attachMedia(video);
-      hls.on(Hls.Events.MANIFEST_PARSED, function() {
-        video.play().catch(e => console.log("Autoplay blocked", e));
+      hls.on(Hls.Events.MANIFEST_PARSED, function () {
+        video.play().catch((e) => console.log("Autoplay blocked", e));
         resizeCanvas();
       });
       hls.on(Hls.Events.ERROR, function (event, data) {
@@ -182,9 +216,11 @@ async function enableYouTube() {
           console.error("HLS Fatal Error", data);
           switch (data.type) {
             case Hls.ErrorTypes.NETWORK_ERROR:
+              console.log("Network error, trying to recover...");
               hls.startLoad();
               break;
             case Hls.ErrorTypes.MEDIA_ERROR:
+              console.log("Media error, trying to recover...");
               hls.recoverMediaError();
               break;
             default:
@@ -193,10 +229,10 @@ async function enableYouTube() {
           }
         }
       });
-    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+    } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
       // Native HLS support (Safari)
       video.src = hlsUrl;
-      video.addEventListener('loadedmetadata', function() {
+      video.addEventListener("loadedmetadata", function () {
         video.play();
         resizeCanvas();
       });
