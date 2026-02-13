@@ -1,0 +1,7 @@
+youtubePlayer = new YT.Player("youtube-frame", {
+  events: {
+    onReady: (event) => {
+      console.log("YouTube player ready");
+    }
+  }
+});

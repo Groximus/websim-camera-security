@@ -1,0 +1,4 @@
+if (youtubeCanvas) {
+  youtubeCanvas.width = width;
+  youtubeCanvas.height = height;
+}
