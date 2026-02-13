@@ -1,3 +1,58 @@
+/*
+  NOTE TO DEVELOPER (answering your question):
+
+  - Current model:
+      This site is using the TensorFlow.js COCO-SSD model:
+        import * as cocoSsd from "@tensorflow-models/coco-ssd";
+      and it is loaded as:
+        model = await cocoSsd.load({ base: "mobilenet_v2" });
+      That means person detection is done by a single-stage SSD detector
+      with a MobileNet V2 backbone, optimized mostly for speed and general
+      COCO objects, not for tiny / far-away / occluded people.
+
+  - Why far / turned-away people are hard with this:
+      • COCO-SSD + MobileNet V2 has limited resolution and receptive field
+        compared to newer detectors, so very small persons (few pixels high)
+        or people with their back turned are often below its confidence
+        threshold or not recognized as "person" at all.
+      • The model is trained for generic COCO scenes, not specifically
+        for surveillance-style, high-angle security footage.
+
+  - Better options you could use for real surveillance (outside WebSim):
+      1) A modern YOLO-family detector converted to TF.js or run via WebGPU:
+         • Examples: YOLOv8n / YOLOv11n, YOLOX-nano, YOLOv5s.
+         • These models tend to:
+           - Handle small, far-away people better.
+           - Be more robust to partial occlusions and people turned around.
+         • Integration pattern in this code:
+           - Replace `cocoSsd.load` with loading a TF.js GraphModel:
+               const model = await tf.loadGraphModel('<your_yolo_model_url>');
+           - Replace `model.detect(tempCanvas, maxDetections)` with your own
+             pre/post-processing: resize → normalize → model.execute →
+             decode boxes → NMS → filter `"person"` class.
+           - The rest of the pipeline (ID assignment, dot smoothing, line
+             counting, UI sliders) can stay almost the same.
+
+      2) EfficientDet-lite models (TF Lite → TF.js):
+         • EfficientDet-lite0 / lite1 converted to TF.js can provide a good
+           balance between accuracy and speed in the browser.
+         • Same integration idea as YOLO: loadGraphModel + custom decoding.
+
+      3) Specialized person / pedestrian detectors:
+         • If you train or obtain a detector specifically on surveillance
+           footage (CCTV, high-angle, infrared, night scenes), then:
+           - Export as SavedModel / ONNX → convert to TF.js → host weights.
+           - Plug it into this app by swapping the `performEnhancedDetection`
+             internals to call your custom model.
+
+  - What WebSim can realistically host:
+      In this environment you’re limited to CDN-hosted JS and relatively small
+      models like @tensorflow-models/coco-ssd. A full YOLO / EfficientDet
+      graph model with weights would require hosting the model files on your
+      own server or CDN, then pointing `tf.loadGraphModel` to that URL.
+      Once you do that in a real deployment, this code structure is ready to
+      accept those predictions and drive the dots / lines exactly the same way.
+*/
 import * as tf from "@tensorflow/tfjs";
 import * as cocoSsd from "@tensorflow-models/coco-ssd";
 
