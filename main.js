@@ -381,10 +381,15 @@ async function setupCamera() {
 }
 
 async function setupScreenCapture() {
-  if (
-    !navigator.mediaDevices ||
-    typeof navigator.mediaDevices.getDisplayMedia !== "function"
-  ) {
+  // Try modern navigator.mediaDevices.getDisplayMedia first, then fall back
+  // to older navigator.getDisplayMedia so the system picker still appears
+  // on browsers that only implement the legacy API.
+  const hasModern =
+    navigator.mediaDevices &&
+    typeof navigator.mediaDevices.getDisplayMedia === "function";
+  const hasLegacy = typeof navigator.getDisplayMedia === "function";
+
+  if (!hasModern && !hasLegacy) {
     console.error(
       "Screen capture (getDisplayMedia) is not supported in this browser."
     );
@@ -392,7 +397,11 @@ async function setupScreenCapture() {
   }
 
   try {
-    const displayStream = await navigator.mediaDevices.getDisplayMedia({
+    const getDisplayMediaFn = hasModern
+      ? navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices)
+      : navigator.getDisplayMedia.bind(navigator);
+
+    const displayStream = await getDisplayMediaFn({
       video: {
         frameRate: { ideal: 30, max: 60 }
       },
