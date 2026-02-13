@@ -44,10 +44,9 @@ let idRegions = new Map(); // id -> { x, y, width, height, lastSeen }
 let nextPersonId = 1;
 let freeIds = []; // pool of reusable IDs whose purple regions have expired
 
-// Smooth movement animation for detection dots
-let lastDetections = [];
-let personAnimations = new Map(); // id -> { fromX, fromY, toX, toY, startTime }
-const dotAnimationDurationMs = 250; // duration of the smooth travel between positions
+// Dot interpolation and persistence
+let dotPositions = new Map(); // id -> { currentX, currentY, targetX, targetY, lastSeen }
+let dotPersistenceMs = 500; // how long to keep dots visible after last detection
 
  // Durations & cooldown (global for all tools)
 let detectionDurationMs = 3000; // ms the blue "no count" square stays active
@@ -551,7 +550,7 @@ function drawCenters(predictions) {
 
   const personPredictions = predictions;
 
-  // Build current centers
+  // Build current centers from fresh detections
   const current = personPredictions.map((p) => {
     const [x, y, width, height] = p.bbox;
     const centerX = x + width / 2;
@@ -604,11 +603,31 @@ function drawCenters(predictions) {
     c.id = bestId;
   });
 
-  // Clean up animations for IDs that no longer exist
-  const currentIds = new Set(current.map((c) => c.id));
-  personAnimations.forEach((_, id) => {
-    if (!currentIds.has(id)) {
-      personAnimations.delete(id);
+  // Update dot positions with interpolation
+  const interpolationSpeed = 0.3; // how fast dots move to new positions (0-1, higher = faster)
+  
+  current.forEach((c) => {
+    const { x: centerX, y: centerY, id } = c;
+    
+    if (!dotPositions.has(id)) {
+      // New dot - start at target position
+      dotPositions.set(id, {
+        currentX: centerX,
+        currentY: centerY,
+        targetX: centerX,
+        targetY: centerY,
+        lastSeen: nowTime
+      });
+    } else {
+      // Existing dot - update target and interpolate
+      const dot = dotPositions.get(id);
+      dot.targetX = centerX;
+      dot.targetY = centerY;
+      dot.lastSeen = nowTime;
+      
+      // Smooth interpolation (lerp)
+      dot.currentX += (dot.targetX - dot.currentX) * interpolationSpeed;
+      dot.currentY += (dot.targetY - dot.currentY) * interpolationSpeed;
     }
   });
 
@@ -621,52 +640,21 @@ function drawCenters(predictions) {
     newCurrentlyOnLineByTool.set(tool.id, new Set());
   });
 
-  // Draw per-person items and handle counting
-  current.forEach((c) => {
-    const { x: centerXRaw, y: centerYRaw, id } = c;
-
-    // Smooth animation of centers between detections
-    let anim = personAnimations.get(id);
-    let centerX = centerXRaw;
-    let centerY = centerYRaw;
-
-    if (!anim) {
-      // First time we see this ID: no movement yet
-      anim = {
-        fromX: centerXRaw,
-        fromY: centerYRaw,
-        toX: centerXRaw,
-        toY: centerYRaw,
-        startTime: nowTime
-      };
-      personAnimations.set(id, anim);
+  // Collect all dots to draw (including persisting ones)
+  const dotsToDraw = [];
+  
+  dotPositions.forEach((dot, id) => {
+    if (nowTime - dot.lastSeen <= dotPersistenceMs) {
+      dotsToDraw.push({ id, ...dot });
     } else {
-      // Compute current animated position based on previous from/to
-      const elapsed = nowTime - anim.startTime;
-      const t = Math.max(
-        0,
-        Math.min(1, elapsed / dotAnimationDurationMs)
-      );
-      const currentPosX = anim.fromX + (anim.toX - anim.fromX) * t;
-      const currentPosY = anim.fromY + (anim.toY - anim.fromY) * t;
-
-      // If the new raw center changed from the last target, start a new animation
-      if (
-        Math.hypot(centerXRaw - anim.toX, centerYRaw - anim.toY) > 0.5
-      ) {
-        anim.fromX = currentPosX;
-        anim.fromY = currentPosY;
-        anim.toX = centerXRaw;
-        anim.toY = centerYRaw;
-        anim.startTime = nowTime;
-        centerX = currentPosX; // start from where we are now
-        centerY = currentPosY;
-      } else {
-        // Continue existing animation towards the same target
-        centerX = currentPosX;
-        centerY = currentPosY;
-      }
+      // Dot has expired
+      dotPositions.delete(id);
     }
+  });
+
+  // Draw per-person items and handle counting
+  dotsToDraw.forEach((c) => {
+    const { id, currentX: centerX, currentY: centerY } = c;
 
     const radius =
       (Math.max(videoWidth, videoHeight) * 0.0025 + 1) * dpr * dotSizeMultiplier;
@@ -852,20 +840,20 @@ async function detectFrame() {
   }
 
   const now = performance.now();
+  let predictions = [];
 
   if (now - lastDetectionTime >= detectionIntervalMs) {
     lastDetectionTime = now;
     try {
       // Enhanced detection for security camera scenarios
-      lastDetections = await performEnhancedDetection();
+      predictions = await performEnhancedDetection();
     } catch (err) {
       console.error("Detection error:", err);
     }
   }
 
-  // Always redraw overlay (lines, lingering regions, etc.) using the latest detections,
-  // so the animation between positions can be rendered smoothly every frame.
-  drawCenters(lastDetections);
+  // Always redraw overlay (lines, lingering regions, etc.)
+  drawCenters(predictions);
 
   requestAnimationFrame(detectFrame);
 }
@@ -959,6 +947,7 @@ async function main() {
   const contrastFactorInput = document.getElementById("contrast-factor");
   const brightnessFactorInput = document.getElementById("brightness-factor");
   const tickRateInput = document.getElementById("tick-rate");
+  const dotPersistenceInput = document.getElementById("dot-persistence");
   const resetCounterBtn = document.getElementById("reset-counter-btn");
   const deleteLinesBtn = document.getElementById("delete-lines-btn");
 
@@ -986,6 +975,7 @@ async function main() {
     "brightness-factor-value"
   );
   const tickRateValueEl = document.getElementById("tick-rate-value");
+  const dotPersistenceValueEl = document.getElementById("dot-persistence-value");
 
   if (purpleSizeInput) {
     const update = () => {
@@ -1136,6 +1126,18 @@ async function main() {
       detectionIntervalMs = Number.isFinite(val) ? val : detectionIntervalMs;
     };
     tickRateInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (dotPersistenceInput) {
+    const update = () => {
+      const val = parseInt(dotPersistenceInput.value, 10);
+      if (dotPersistenceValueEl) dotPersistenceValueEl.textContent = `${val}`;
+      dotPersistenceMs = Number.isFinite(val) ? val : dotPersistenceMs;
+    };
+    dotPersistenceInput.addEventListener("input", () => {
       update();
     });
     update();
