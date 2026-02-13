@@ -45,19 +45,93 @@ let idRegions = new Map(); // id -> { x, y, width, height, lastSeen }
 let nextPersonId = 1;
 let freeIds = []; // pool of reusable IDs whose purple regions have expired
 
-// Dot interpolation and persistence with spring physics
-let dotPositions = new Map(); // id -> { currentX, currentY, targetX, targetY, velocityX, velocityY, lastSeen }
-let dotPersistenceMs = 500; // how long to keep dots visible after last detection
+class DotTracker {
+  constructor() {
+    this.dots = new Map(); // id -> { x, y, vx, vy, targetX, targetY, lastSeen }
+    // Spring-damper parameters tuned for very smooth motion
+    this.stiffness = 0.015;
+    this.damping = 0.12;
+  }
 
-// Spring physics configuration for smooth floating motion
-const springConfig = {
-  stiffness: 0.15,        // How strong the pull towards target is
-  damping: 0.75,          // Resistance to motion (prevents oscillation)
-  mass: 1.0,              // Mass of the dot (affects acceleration)
-  velocityDecay: 0.98,    // Natural velocity decay per frame
-  maxVelocity: 15,        // Maximum velocity to prevent jumps
-  arrivalThreshold: 0.5   // Distance at which dot is considered "arrived"
-};
+  /**
+   * Update target positions from freshly detected centers.
+   * centers: array of { id, x, y }
+   */
+  updateTargetsFromCenters(centers, now) {
+    for (const c of centers) {
+      const existing = this.dots.get(c.id);
+      if (!existing) {
+        // New dot: start at the detected position with zero velocity
+        this.dots.set(c.id, {
+          x: c.x,
+          y: c.y,
+          vx: 0,
+          vy: 0,
+          targetX: c.x,
+          targetY: c.y,
+          lastSeen: now
+        });
+      } else {
+        // Existing dot: only update the target, let physics move it
+        existing.targetX = c.x;
+        existing.targetY = c.y;
+        existing.lastSeen = now;
+      }
+    }
+  }
+
+  /**
+   * Advance all dots using a spring-damper integration step.
+   * deltaMs: time since last frame in milliseconds
+   */
+  step(deltaMs) {
+    if (deltaMs <= 0 || this.dots.size === 0) return;
+
+    // Normalize delta to a 60fps baseline so the tuning stays stable
+    const normalized = deltaMs / 16.67;
+
+    this.dots.forEach((dot) => {
+      const dx = dot.targetX - dot.x;
+      const dy = dot.targetY - dot.y;
+
+      // Simple critically damped-ish spring towards the target
+      const ax = dx * this.stiffness - dot.vx * this.damping;
+      const ay = dy * this.stiffness - dot.vy * this.damping;
+
+      dot.vx += ax * normalized;
+      dot.vy += ay * normalized;
+
+      dot.x += dot.vx * normalized;
+      dot.y += dot.vy * normalized;
+    });
+  }
+
+  /**
+   * Get all dots that should still be rendered based on persistence.
+   */
+  getRenderableDots(now, persistenceMs) {
+    const result = [];
+    this.dots.forEach((dot, id) => {
+      if (now - dot.lastSeen <= persistenceMs) {
+        result.push({
+          id,
+          x: dot.x,
+          y: dot.y,
+          lastSeen: dot.lastSeen
+        });
+      }
+    });
+    return result;
+  }
+
+  clearAll() {
+    this.dots.clear();
+  }
+}
+
+// Dot interpolation and persistence
+const dotTracker = new DotTracker();
+let dotPersistenceMs = 500; // how long to keep dots visible after last detection
 
  // Durations & cooldown (global for all tools)
 let detectionDurationMs = 3000; // ms the blue "no count" square stays active
@@ -440,75 +514,6 @@ function pointToSegmentDistance(px, py, x1, y1, x2, y2) {
   return Math.sqrt(ddx * ddx + ddy * ddy);
 }
 
-/**
- * Apply spring-based physics to smoothly move dots toward their targets
- * Uses Hooke's law with damping for natural, floating motion
- */
-function applySpringPhysics(deltaMs) {
-  const dt = Math.min(deltaMs / 1000, 0.1); // Delta time in seconds, capped at 100ms
-  
-  dotPositions.forEach((dot) => {
-    // Calculate displacement from target
-    const dx = dot.targetX - dot.currentX;
-    const dy = dot.targetY - dot.currentY;
-    const distance = Math.sqrt(dx * dx + dy * dy);
-
-    // If already very close to target, snap to position and zero velocity
-    if (distance < springConfig.arrivalThreshold) {
-      dot.currentX = dot.targetX;
-      dot.currentY = dot.targetY;
-      dot.velocityX *= 0.9; // Quick decay when arrived
-      dot.velocityY *= 0.9;
-      return;
-    }
-
-    // Spring force: F = -k * x (Hooke's law)
-    // Force pulls the dot toward the target
-    const springForceX = dx * springConfig.stiffness;
-    const springForceY = dy * springConfig.stiffness;
-
-    // Damping force: F = -c * v
-    // Opposes motion to prevent oscillation
-    const dampingForceX = -dot.velocityX * springConfig.damping;
-    const dampingForceY = -dot.velocityY * springConfig.damping;
-
-    // Total force
-    const totalForceX = springForceX + dampingForceX;
-    const totalForceY = springForceY + dampingForceY;
-
-    // Acceleration: a = F / m
-    const accelerationX = totalForceX / springConfig.mass;
-    const accelerationY = totalForceY / springConfig.mass;
-
-    // Update velocity: v = v + a * dt
-    dot.velocityX += accelerationX * dt;
-    dot.velocityY += accelerationY * dt;
-
-    // Apply natural velocity decay
-    dot.velocityX *= springConfig.velocityDecay;
-    dot.velocityY *= springConfig.velocityDecay;
-
-    // Clamp velocity to prevent unrealistic jumps
-    const velocityMagnitude = Math.sqrt(
-      dot.velocityX * dot.velocityX + dot.velocityY * dot.velocityY
-    );
-    if (velocityMagnitude > springConfig.maxVelocity) {
-      const scale = springConfig.maxVelocity / velocityMagnitude;
-      dot.velocityX *= scale;
-      dot.velocityY *= scale;
-    }
-
-    // Update position: p = p + v * dt
-    dot.currentX += dot.velocityX * dt;
-    dot.currentY += dot.velocityY * dt;
-
-    // Additional smoothing: slight pull toward target (prevents drift)
-    const smoothingFactor = 0.02;
-    dot.currentX += dx * smoothingFactor * dt;
-    dot.currentY += dy * smoothingFactor * dt;
-  });
-}
-
 function drawLinesIfAny() {
   if (lineSegments && lineSegments.length > 0) {
     lineSegments.forEach((segment, index) => {
@@ -690,32 +695,12 @@ function drawCenters(predictions) {
     c.id = bestId;
   });
 
-  // Update dot targets based on fresh detections
-  current.forEach((c) => {
-    const { x: centerX, y: centerY, id } = c;
-
-    if (!dotPositions.has(id)) {
-      // New dot - initialize at detected position with zero velocity
-      dotPositions.set(id, {
-        currentX: centerX,
-        currentY: centerY,
-        targetX: centerX,
-        targetY: centerY,
-        velocityX: 0,
-        velocityY: 0,
-        lastSeen: nowTime
-      });
-    } else {
-      // Existing dot - update target position, physics will handle smooth transition
-      const dot = dotPositions.get(id);
-      dot.targetX = centerX;
-      dot.targetY = centerY;
-      dot.lastSeen = nowTime;
-    }
-  });
-
-  // Apply spring physics to smoothly animate all dots towards their targets
-  applySpringPhysics(deltaMs);
+  // Feed detections into the physics-based dot tracker
+  dotTracker.updateTargetsFromCenters(
+    current.map((c) => ({ id: c.id, x: c.x, y: c.y })),
+    nowTime
+  );
+  dotTracker.step(deltaMs);
 
   // Prepare new regions for this frame
   const newIdRegions = new Map();
@@ -726,21 +711,12 @@ function drawCenters(predictions) {
     newCurrentlyOnLineByTool.set(tool.id, new Set());
   });
 
-  // Collect all dots to draw (including persisting ones)
-  const dotsToDraw = [];
-  
-  dotPositions.forEach((dot, id) => {
-    if (nowTime - dot.lastSeen <= dotPersistenceMs) {
-      dotsToDraw.push({ id, ...dot });
-    } else {
-      // Dot has expired
-      dotPositions.delete(id);
-    }
-  });
+  // Collect all dots to draw (including persisting ones) from tracker
+  const dotsToDraw = dotTracker.getRenderableDots(nowTime, dotPersistenceMs);
 
   // Draw per-person items and handle counting
   dotsToDraw.forEach((c) => {
-    const { id, currentX: centerX, currentY: centerY } = c;
+    const { id, x: centerX, y: centerY } = c;
 
     const radius =
       (Math.max(videoWidth, videoHeight) * 0.0025 + 1) * dpr * dotSizeMultiplier;
