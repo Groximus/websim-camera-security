@@ -249,18 +249,18 @@ let purpleRegionDurationMs = 5000; // ms the purple ID region stays after last s
 let lineCooldownMs = 2000; // ms cooldown between counts per ID
 
  // Detection tuning parameters
-let detectionThreshold = 0.25; // minimum score for person detection
+let detectionThreshold = 0.05; // minimum score for person detection
 let maxDetections = 30; // maximum number of detections per frame
 let contrastFactor = 1.3; // contrast enhancement factor
 let brightnessFactor = 1.15; // brightness enhancement factor
 
  // Detection tick rate (ms between detection runs)
-let detectionIntervalMs = 80;
+let detectionIntervalMs = 50;
 let lastDetectionTime = 0;
 let lastFrameTime = 0;
 
 // UI-controlled sizing parameters
-let purpleSizeMultiplier = 4; // controls purple rectangle size
+let purpleSizeMultiplier = 25; // controls purple rectangle size
 let lineWidth = 12; // controls main line width
 let dotSizeMultiplier = 3.5; // controls dot radius scaling
 let detectionSquareMultiplier = 4; // controls blue "no count" square size
@@ -1324,7 +1324,7 @@ async function main() {
   if (dotHistoryLengthInput) {
     const update = () => {
       const val = parseInt(dotHistoryLengthInput.value, 10);
-      const safeVal = Number.isFinite(val) ? Math.max(0, Math.min(20, val)) : dotHistoryLength;
+      const safeVal = Number.isFinite(val) ? Math.max(0, Math.min(50, val)) : dotHistoryLength;
       dotHistoryLength = safeVal;
       if (dotHistoryLengthValueEl) dotHistoryLengthValueEl.textContent = `${safeVal}`;
       dotTracker.setHistoryConfig(dotHistoryLength, dotHistorySmoothing);
