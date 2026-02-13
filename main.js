@@ -951,6 +951,8 @@ async function main() {
   const dotPersistenceInput = document.getElementById("dot-persistence");
   const resetCounterBtn = document.getElementById("reset-counter-btn");
   const deleteLinesBtn = document.getElementById("delete-lines-btn");
+  const controlsEl = document.getElementById("controls");
+  const cameraControlsEl = document.getElementById("camera-controls");
 
   const purpleSizeValueEl = document.getElementById("purple-size-value");
   const lineWidthValueEl = document.getElementById("line-width-value");
@@ -1180,6 +1182,26 @@ async function main() {
       if (currentSource !== "youtube") {
         setSource("youtube");
       }
+    });
+  }
+
+  // Toggle UI visibility for performance
+  if (toggleUiBtn) {
+    let uiHidden = false;
+    toggleUiBtn.addEventListener("click", () => {
+      uiHidden = !uiHidden;
+
+      if (controlsEl) {
+        controlsEl.classList.toggle("hidden", uiHidden);
+      }
+      if (cameraControlsEl) {
+        cameraControlsEl.classList.toggle("hidden", uiHidden);
+      }
+      if (topButtons) {
+        topButtons.classList.toggle("hidden", uiHidden);
+      }
+
+      toggleUiBtn.textContent = uiHidden ? "Show controls" : "Hide controls";
     });
   }
 
