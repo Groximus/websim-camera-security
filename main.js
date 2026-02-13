@@ -44,21 +44,22 @@ let idRegions = new Map(); // id -> { x, y, width, height, lastSeen }
 let nextPersonId = 1;
 let freeIds = []; // pool of reusable IDs whose purple regions have expired
 
-// Durations & cooldown (global for all tools)
+ // Durations & cooldown (global for all tools)
 let detectionDurationMs = 3000; // ms the blue "no count" square stays active
 let purpleRegionDurationMs = 5000; // ms the purple ID region stays after last seen
 let lineCooldownMs = 2000; // ms cooldown between counts per ID
+
+// Detection tuning parameters
+let detectionThreshold = 0.25; // minimum score for person detection
+let maxDetections = 30; // maximum number of detections per frame
+let contrastFactor = 1.3; // contrast enhancement factor
+let brightnessFactor = 1.15; // brightness enhancement factor
 
 // UI-controlled sizing parameters
 let purpleSizeMultiplier = 4; // controls purple rectangle size
 let lineWidth = 12; // controls main line width
 let dotSizeMultiplier = 3.5; // controls dot radius scaling
 let detectionSquareMultiplier = 4; // controls blue "no count" square size
-let contrastFactor = 1.3; // controls image contrast enhancement
-let brightnessFactor = 1.15; // controls image brightness enhancement
-let detectionCooldownMs = 0; // ms to wait between detections
-let maxDetections = 30; // maximum number of detections per frame
-let lastDetectionTime = 0; // track last detection time
 
 function stopMediaStream(s) {
   if (!s) return;
@@ -465,44 +466,49 @@ async function performEnhancedDetection() {
   // Create temporary canvas for preprocessing
   const tempCanvas = document.createElement("canvas");
   const tempCtx = tempCanvas.getContext("2d", { willReadFrequently: true });
-  
+
   const videoWidth = video.videoWidth;
   const videoHeight = video.videoHeight;
-  
+
   if (!videoWidth || !videoHeight) return [];
-  
+
   tempCanvas.width = videoWidth;
   tempCanvas.height = videoHeight;
-  
+
   // Draw current video frame
   tempCtx.drawImage(video, 0, 0, videoWidth, videoHeight);
-  
+
   // Apply preprocessing for better far-distance detection
   const imageData = tempCtx.getImageData(0, 0, videoWidth, videoHeight);
   const data = imageData.data;
-  
+
+  // Enhance contrast and brightness for better detection
+  const localContrast = contrastFactor;
+  const localBrightness = brightnessFactor;
+
   for (let i = 0; i < data.length; i += 4) {
-    // Apply contrast
-    data[i] = ((data[i] - 128) * contrastFactor + 128) * brightnessFactor;
-    data[i + 1] = ((data[i + 1] - 128) * contrastFactor + 128) * brightnessFactor;
-    data[i + 2] = ((data[i + 2] - 128) * contrastFactor + 128) * brightnessFactor;
-    
+    // Apply contrast and brightness
+    data[i] = ((data[i] - 128) * localContrast + 128) * localBrightness;
+    data[i + 1] =
+      ((data[i + 1] - 128) * localContrast + 128) * localBrightness;
+    data[i + 2] =
+      ((data[i + 2] - 128) * localContrast + 128) * localBrightness;
+
     // Clamp values
     data[i] = Math.min(255, Math.max(0, data[i]));
     data[i + 1] = Math.min(255, Math.max(0, data[i + 1]));
     data[i + 2] = Math.min(255, Math.max(0, data[i + 2]));
   }
-  
+
   tempCtx.putImageData(imageData, 0, 0);
-  
-  // Detect with enhanced image, increased max detections and lower threshold
+
+  // Detect with enhanced image using configurable maxDetections
   const predictions = await model.detect(tempCanvas, maxDetections);
-  
-  // Filter for persons with lower threshold for far-away detection
-  const personPredictions = predictions.filter(p => {
+
+  // Filter for persons using configurable detectionThreshold
+  const personPredictions = predictions.filter((p) => {
     if (p.class !== "person") return false;
-    // Lower threshold from default 0.5 to catch distant people
-    return p.score >= 0.25;
+    return p.score >= detectionThreshold;
   });
   
   // Additional filtering for full-body detections (security camera perspective)
@@ -785,21 +791,12 @@ async function detectFrame() {
     return;
   }
 
-  const now = performance.now();
-  
-  // Apply detection cooldown if set
-  if (now - lastDetectionTime >= detectionCooldownMs) {
-    try {
-      // Enhanced detection for security camera scenarios
-      const predictions = await performEnhancedDetection();
-      drawCenters(predictions);
-      lastDetectionTime = now;
-    } catch (err) {
-      console.error("Detection error:", err);
-    }
-  } else {
-    // Still draw existing state even if not detecting
-    drawCenters([]);
+  try {
+    // Enhanced detection for security camera scenarios
+    const predictions = await performEnhancedDetection();
+    drawCenters(predictions);
+  } catch (err) {
+    console.error("Detection error:", err);
   }
 
   requestAnimationFrame(detectFrame);
@@ -887,6 +884,12 @@ async function main() {
   const detectionDurationInput = document.getElementById("detection-duration");
   const purpleDurationInput = document.getElementById("purple-duration");
   const lineCooldownInput = document.getElementById("line-cooldown");
+  const detectionThresholdInput = document.getElementById(
+    "detection-threshold"
+  );
+  const maxDetectionsInput = document.getElementById("max-detections");
+  const contrastFactorInput = document.getElementById("contrast-factor");
+  const brightnessFactorInput = document.getElementById("brightness-factor");
   const resetCounterBtn = document.getElementById("reset-counter-btn");
   const deleteLinesBtn = document.getElementById("delete-lines-btn");
 
@@ -901,14 +904,18 @@ async function main() {
     "purple-duration-value"
   );
   const lineCooldownValueEl = document.getElementById("line-cooldown-value");
-  const contrastFactorInput = document.getElementById("contrast-factor");
-  const contrastFactorValueEl = document.getElementById("contrast-factor-value");
-  const brightnessFactorInput = document.getElementById("brightness-factor");
-  const brightnessFactorValueEl = document.getElementById("brightness-factor-value");
-  const detectionCooldownInput = document.getElementById("detection-cooldown");
-  const detectionCooldownValueEl = document.getElementById("detection-cooldown-value");
-  const maxDetectionsInput = document.getElementById("max-detections");
-  const maxDetectionsValueEl = document.getElementById("max-detections-value");
+  const detectionThresholdValueEl = document.getElementById(
+    "detection-threshold-value"
+  );
+  const maxDetectionsValueEl = document.getElementById(
+    "max-detections-value"
+  );
+  const contrastFactorValueEl = document.getElementById(
+    "contrast-factor-value"
+  );
+  const brightnessFactorValueEl = document.getElementById(
+    "brightness-factor-value"
+  );
 
   if (purpleSizeInput) {
     const update = () => {
@@ -997,11 +1004,40 @@ async function main() {
     update();
   }
 
+  if (detectionThresholdInput) {
+    const update = () => {
+      if (detectionThresholdValueEl)
+        detectionThresholdValueEl.textContent =
+          Number(detectionThresholdInput.value).toFixed(2);
+      detectionThreshold =
+        parseFloat(detectionThresholdInput.value) || detectionThreshold;
+    };
+    detectionThresholdInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (maxDetectionsInput) {
+    const update = () => {
+      if (maxDetectionsValueEl)
+        maxDetectionsValueEl.textContent = maxDetectionsInput.value;
+      maxDetections =
+        parseInt(maxDetectionsInput.value, 10) || maxDetections;
+    };
+    maxDetectionsInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
   if (contrastFactorInput) {
     const update = () => {
       if (contrastFactorValueEl)
-        contrastFactorValueEl.textContent = contrastFactorInput.value;
-      contrastFactor = parseFloat(contrastFactorInput.value) || contrastFactor;
+        contrastFactorValueEl.textContent =
+          Number(contrastFactorInput.value).toFixed(2);
+      contrastFactor =
+        parseFloat(contrastFactorInput.value) || contrastFactor;
     };
     contrastFactorInput.addEventListener("input", () => {
       update();
@@ -1012,34 +1048,12 @@ async function main() {
   if (brightnessFactorInput) {
     const update = () => {
       if (brightnessFactorValueEl)
-        brightnessFactorValueEl.textContent = brightnessFactorInput.value;
-      brightnessFactor = parseFloat(brightnessFactorInput.value) || brightnessFactor;
+        brightnessFactorValueEl.textContent =
+          Number(brightnessFactorInput.value).toFixed(2);
+      brightnessFactor =
+        parseFloat(brightnessFactorInput.value) || brightnessFactor;
     };
     brightnessFactorInput.addEventListener("input", () => {
-      update();
-    });
-    update();
-  }
-
-  if (detectionCooldownInput) {
-    const update = () => {
-      if (detectionCooldownValueEl)
-        detectionCooldownValueEl.textContent = detectionCooldownInput.value;
-      detectionCooldownMs = parseFloat(detectionCooldownInput.value) || 0;
-    };
-    detectionCooldownInput.addEventListener("input", () => {
-      update();
-    });
-    update();
-  }
-
-  if (maxDetectionsInput) {
-    const update = () => {
-      if (maxDetectionsValueEl)
-        maxDetectionsValueEl.textContent = maxDetectionsInput.value;
-      maxDetections = parseInt(maxDetectionsInput.value) || maxDetections;
-    };
-    maxDetectionsInput.addEventListener("input", () => {
       update();
     });
     update();
