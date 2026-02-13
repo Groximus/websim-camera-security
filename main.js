@@ -450,18 +450,6 @@ let detectionIntervalMs = 50;
 let lastDetectionTime = 0;
 let lastFrameTime = 0;
 
- // Temporal consistency for detections themselves
- // Require N consecutive detections before visualizing / counting,
- // and drop unstable tracks after a timeout.
-let minConsecutiveDetections = 1;
-let detectionStabilityTimeoutMs = 2000;
-const detectionStability = new Map(); // id -> { count, lastSeen }
-
-// Temporal fusion window: how long (in ms) to keep using the last
-// known position of a disappeared detection to drive the tracker.
-// 0 disables fusion; higher values keep tracks alive across gaps.
-let detectionFusionWindowMs = 500;
-
 // UI-controlled sizing parameters
 let purpleSizeMultiplier = 25; // controls purple rectangle size
 let lineWidth = 12; // controls main line width
@@ -1008,63 +996,9 @@ function drawCenters(predictions) {
     c.id = bestId;
   });
 
-  // Update temporal stability for detections themselves:
-  // count how many consecutive detection frames each ID has been seen in.
-  const seenThisFrame = new Set();
-  if (current.length > 0) {
-    current.forEach((c) => {
-      const existing = detectionStability.get(c.id) || { count: 0, lastSeen: 0 };
-      existing.count += 1;
-      existing.lastSeen = nowTime;
-      detectionStability.set(c.id, existing);
-      seenThisFrame.add(c.id);
-    });
-
-    // Drop stale entries whose last detection is too old (controls how long
-    // unstable or disappeared detections influence the visualization).
-    detectionStability.forEach((state, id) => {
-      if (nowTime - state.lastSeen > detectionStabilityTimeoutMs) {
-        detectionStability.delete(id);
-      }
-    });
-  }
-
-  // Only forward detections that have reached the required stability.
-  const stableCurrent = current.filter((c) => {
-    const state = detectionStability.get(c.id);
-    if (!state) {
-      // If we have no state (e.g. just created and timeout is 0), require at least 1 frame.
-      return minConsecutiveDetections <= 1;
-    }
-    return state.count >= minConsecutiveDetections;
-  });
-
-  // Build a temporally fused set of centers for the tracker:
-  // use stable detections plus, optionally, recent ID regions for IDs
-  // that temporarily disappeared but are still within the fusion window.
-  const fusedForTracker = [...stableCurrent];
-
-  if (detectionFusionWindowMs > 0) {
-    idRegions.forEach((region, id) => {
-      const state = detectionStability.get(id);
-      if (!state) return;
-      // Skip if we already have a real detection for this ID in this frame
-      if (seenThisFrame.has(id)) return;
-      // Only fuse if the last *real* detection is recent enough
-      if (nowTime - state.lastSeen > detectionFusionWindowMs) return;
-
-      fusedForTracker.push({
-        prediction: null,
-        x: region.x,
-        y: region.y,
-        id
-      });
-    });
-  }
-
-  // Feed fused, temporally consistent centers into the physics-based dot tracker
+  // Feed detections into the physics-based dot tracker
   dotTracker.updateTargetsFromCenters(
-    fusedForTracker.map((c) => ({ id: c.id, x: c.x, y: c.y })),
+    current.map((c) => ({ id: c.id, x: c.x, y: c.y })),
     nowTime
   );
   dotTracker.step(deltaMs);
@@ -1379,9 +1313,6 @@ async function main() {
   const dotPersistenceInput = document.getElementById("dot-persistence");
   const dotHistoryLengthInput = document.getElementById("dot-history-length");
   const dotHistorySmoothingInput = document.getElementById("dot-history-smoothing");
-  const minConsecutiveDetectionsInput = document.getElementById("min-consecutive-detections");
-  const detectionStabilityTimeoutInput = document.getElementById("detection-stability-timeout");
-  const detectionFusionWindowInput = document.getElementById("detection-fusion-window");
   const resetCounterBtn = document.getElementById("reset-counter-btn");
   const deleteLinesBtn = document.getElementById("delete-lines-btn");
   const controlsEl = document.getElementById("controls");
@@ -1414,9 +1345,6 @@ async function main() {
   const dotPersistenceValueEl = document.getElementById("dot-persistence-value");
   const dotHistoryLengthValueEl = document.getElementById("dot-history-length-value");
   const dotHistorySmoothingValueEl = document.getElementById("dot-history-smoothing-value");
-  const minConsecutiveDetectionsValueEl = document.getElementById("min-consecutive-detections-value");
-  const detectionStabilityTimeoutValueEl = document.getElementById("detection-stability-timeout-value");
-  const detectionFusionWindowValueEl = document.getElementById("detection-fusion-window-value");
 
   if (purpleSizeInput) {
     const update = () => {
@@ -1610,45 +1538,6 @@ async function main() {
     dotHistorySmoothingInput.addEventListener("input", () => {
       update();
     });
-    update();
-  }
-
-  if (minConsecutiveDetectionsInput) {
-    const update = () => {
-      const val = parseInt(minConsecutiveDetectionsInput.value, 10);
-      const safeVal = Number.isFinite(val) ? Math.max(1, Math.min(10, val)) : minConsecutiveDetections;
-      minConsecutiveDetections = safeVal;
-      if (minConsecutiveDetectionsValueEl) {
-        minConsecutiveDetectionsValueEl.textContent = `${safeVal}`;
-      }
-    };
-    minConsecutiveDetectionsInput.addEventListener("input", update);
-    update();
-  }
-
-  if (detectionStabilityTimeoutInput) {
-    const update = () => {
-      const val = parseInt(detectionStabilityTimeoutInput.value, 10);
-      const safeVal = Number.isFinite(val) ? Math.max(0, Math.min(5000, val)) : detectionStabilityTimeoutMs;
-      detectionStabilityTimeoutMs = safeVal;
-      if (detectionStabilityTimeoutValueEl) {
-        detectionStabilityTimeoutValueEl.textContent = `${safeVal}`;
-      }
-    };
-    detectionStabilityTimeoutInput.addEventListener("input", update);
-    update();
-  }
-
-  if (detectionFusionWindowInput) {
-    const update = () => {
-      const val = parseInt(detectionFusionWindowInput.value, 10);
-      const safeVal = Number.isFinite(val) ? Math.max(0, Math.min(5000, val)) : detectionFusionWindowMs;
-      detectionFusionWindowMs = safeVal;
-      if (detectionFusionWindowValueEl) {
-        detectionFusionWindowValueEl.textContent = `${safeVal}`;
-      }
-    };
-    detectionFusionWindowInput.addEventListener("input", update);
     update();
   }
 
