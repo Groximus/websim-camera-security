@@ -238,7 +238,7 @@ class DotTracker {
 
  // Dot interpolation and persistence
 const dotTracker = new DotTracker();
-let dotPersistenceMs = 500; // how long to keep dots visible after last detection
+let dotPersistenceMs = 2000; // how long to keep dots visible after last detection
 let dotHistoryLength = 10; // how many previous detections to use for smoothing
 let dotHistorySmoothing = 1; // strength of historical influence (0..3)
 dotTracker.setHistoryConfig(dotHistoryLength, dotHistorySmoothing);
