@@ -457,14 +457,10 @@ let minConsecutiveDetections = 1;
 let detectionStabilityTimeoutMs = 2000;
 const detectionStability = new Map(); // id -> { count, lastSeen }
 
- // Temporal fusion window: how long (in ms) to keep using the last
- // known position of a disappeared detection to drive the tracker.
- // 0 disables fusion; higher values keep tracks alive across gaps.
- let detectionFusionWindowMs = 500;
-
- // Additional multiplier to control how aggressively temporal fusion is applied.
- // 0 = no fusion (even if window > 0), 1 = as configured, >1 = more aggressive / longer fusion.
- let detectionFusionAggressiveness = 1;
+// Temporal fusion window: how long (in ms) to keep using the last
+// known position of a disappeared detection to drive the tracker.
+// 0 disables fusion; higher values keep tracks alive across gaps.
+let detectionFusionWindowMs = 500;
 
 // UI-controlled sizing parameters
 let purpleSizeMultiplier = 25; // controls purple rectangle size
@@ -1048,17 +1044,14 @@ function drawCenters(predictions) {
   // that temporarily disappeared but are still within the fusion window.
   const fusedForTracker = [...stableCurrent];
 
-  const effectiveFusionWindow =
-    detectionFusionWindowMs * Math.max(0, detectionFusionAggressiveness);
-
-  if (effectiveFusionWindow > 0) {
+  if (detectionFusionWindowMs > 0) {
     idRegions.forEach((region, id) => {
       const state = detectionStability.get(id);
       if (!state) return;
       // Skip if we already have a real detection for this ID in this frame
       if (seenThisFrame.has(id)) return;
       // Only fuse if the last *real* detection is recent enough
-      if (nowTime - state.lastSeen > effectiveFusionWindow) return;
+      if (nowTime - state.lastSeen > detectionFusionWindowMs) return;
 
       fusedForTracker.push({
         prediction: null,
@@ -1389,7 +1382,6 @@ async function main() {
   const minConsecutiveDetectionsInput = document.getElementById("min-consecutive-detections");
   const detectionStabilityTimeoutInput = document.getElementById("detection-stability-timeout");
   const detectionFusionWindowInput = document.getElementById("detection-fusion-window");
-  const detectionFusionAggressivenessInput = document.getElementById("detection-fusion-aggressiveness");
   const resetCounterBtn = document.getElementById("reset-counter-btn");
   const deleteLinesBtn = document.getElementById("delete-lines-btn");
   const controlsEl = document.getElementById("controls");
@@ -1425,7 +1417,6 @@ async function main() {
   const minConsecutiveDetectionsValueEl = document.getElementById("min-consecutive-detections-value");
   const detectionStabilityTimeoutValueEl = document.getElementById("detection-stability-timeout-value");
   const detectionFusionWindowValueEl = document.getElementById("detection-fusion-window-value");
-  const detectionFusionAggressivenessValueEl = document.getElementById("detection-fusion-aggressiveness-value");
 
   if (purpleSizeInput) {
     const update = () => {
@@ -1658,19 +1649,6 @@ async function main() {
       }
     };
     detectionFusionWindowInput.addEventListener("input", update);
-    update();
-  }
-
-  if (detectionFusionAggressivenessInput) {
-    const update = () => {
-      const raw = parseFloat(detectionFusionAggressivenessInput.value);
-      const safeVal = Number.isFinite(raw) ? Math.max(0, Math.min(3, raw)) : detectionFusionAggressiveness;
-      detectionFusionAggressiveness = safeVal;
-      if (detectionFusionAggressivenessValueEl) {
-        detectionFusionAggressivenessValueEl.textContent = safeVal.toFixed(2);
-      }
-    };
-    detectionFusionAggressivenessInput.addEventListener("input", update);
     update();
   }
 
