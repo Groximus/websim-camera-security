@@ -254,15 +254,13 @@ let maxDetections = 30; // maximum number of detections per frame
 let contrastFactor = 1.3; // contrast enhancement factor
 let brightnessFactor = 1.15; // brightness enhancement factor
 
-// Resolution & region-of-interest refinement
-let baseResolutionScale = 0.6; // 0.2 .. 1.0, scales the full frame before detection
-let roiRefinementRegions = 3; // how many highest-priority ID regions to refine (0 disables ROI pass)
-let roiRefinementScale = 2.0; // how much to up-scale each ROI crop for detection (1 .. 3)
-
  // Detection tick rate (ms between detection runs)
 let detectionIntervalMs = 50;
 let lastDetectionTime = 0;
 let lastFrameTime = 0;
+
+// Resolution scaling for detection (0.1 - 1.0)
+let resolutionScale = 0.5;
 
 // UI-controlled sizing parameters
 let purpleSizeMultiplier = 25; // controls purple rectangle size
@@ -672,7 +670,7 @@ function drawLinesIfAny() {
 }
 
 async function performEnhancedDetection() {
-  // Create temporary canvas for preprocessing (base pass)
+  // Create temporary canvas for preprocessing at scaled resolution
   const tempCanvas = document.createElement("canvas");
   const tempCtx = tempCanvas.getContext("2d", { willReadFrequently: true });
 
@@ -681,19 +679,18 @@ async function performEnhancedDetection() {
 
   if (!videoWidth || !videoHeight) return [];
 
-  // Clamp and apply the base resolution scale so users can trade speed vs fidelity
-  const scale = Math.min(1, Math.max(0.2, baseResolutionScale || 0.6));
-  const scaledWidth = Math.max(64, Math.round(videoWidth * scale));
-  const scaledHeight = Math.max(64, Math.round(videoHeight * scale));
+  const scale = Math.max(0.1, Math.min(1, resolutionScale || 1));
+  const scaledWidth = Math.max(1, Math.round(videoWidth * scale));
+  const scaledHeight = Math.max(1, Math.round(videoHeight * scale));
 
   tempCanvas.width = scaledWidth;
   tempCanvas.height = scaledHeight;
 
-  // Draw current video frame downscaled
+  // Draw current video frame scaled down
   tempCtx.drawImage(video, 0, 0, scaledWidth, scaledHeight);
 
   // Apply preprocessing for better far-distance detection
-  const imageData = tempCtx.getImageData(0, 0, scaledWidth, scaledHeight);
+  const imageData = tempCtx.getImageData(0, 0, videoWidth, videoHeight);
   const data = imageData.data;
 
   // Enhance contrast and brightness for better detection
@@ -719,19 +716,21 @@ async function performEnhancedDetection() {
   // Detect with enhanced image using configurable maxDetections
   const predictions = await model.detect(tempCanvas, maxDetections);
 
-  // Map detections from scaled coordinates back to full-resolution video space
-  const scaleX = videoWidth / scaledWidth;
-  const scaleY = videoHeight / scaledHeight;
-  const remappedPredictions = predictions.map((p) => {
-    const [x, y, w, h] = p.bbox;
-    return {
-      ...p,
-      bbox: [x * scaleX, y * scaleY, w * scaleX, h * scaleY]
-    };
+  // Map prediction boxes back to original video resolution
+  const invScale = 1 / scale;
+  predictions.forEach((p) => {
+    if (!p.bbox || p.bbox.length < 4) return;
+    const [x, y, width, height] = p.bbox;
+    p.bbox = [
+      x * invScale,
+      y * invScale,
+      width * invScale,
+      height * invScale
+    ];
   });
 
   // Filter for persons using configurable detectionThreshold
-  const personPredictions = remappedPredictions.filter((p) => {
+  const personPredictions = predictions.filter((p) => {
     if (p.class !== "person") return false;
     return p.score >= detectionThreshold;
   });
@@ -751,106 +750,8 @@ async function performEnhancedDetection() {
     
     return true;
   });
-
-  // Optional second-stage ROI refinement around high-interest regions
-  let refinedPredictions = [...filteredPredictions];
-
-  const regionsAvailable = Array.from(idRegions.entries())
-    .filter(([_, region]) => region && Number.isFinite(region.lastSeen))
-    .sort((a, b) => b[1].lastSeen - a[1].lastSeen); // newest first
-
-  const roiCount = Math.min(
-    Math.max(0, roiRefinementRegions | 0),
-    regionsAvailable.length
-  );
-
-  if (roiCount > 0 && roiRefinementScale >= 1) {
-    const safeRoiScale = Math.min(3, Math.max(1, roiRefinementScale));
-    const maxPerRegion = Math.max(1, Math.floor(maxDetections / Math.max(1, roiCount)));
-
-    for (let i = 0; i < roiCount; i++) {
-      const [, region] = regionsAvailable[i];
-      const roiCanvas = document.createElement("canvas");
-      const roiCtx = roiCanvas.getContext("2d", { willReadFrequently: true });
-
-      // Compute ROI bounds in the original video space
-      const roiWidth = region.width * safeRoiScale;
-      const roiHeight = region.height * safeRoiScale;
-      const roiX = Math.max(0, region.x - roiWidth / 2);
-      const roiY = Math.max(0, region.y - roiHeight / 2);
-      const roiRight = Math.min(videoWidth, roiX + roiWidth);
-      const roiBottom = Math.min(videoHeight, roiY + roiHeight);
-      const finalRoiWidth = Math.max(1, roiRight - roiX);
-      const finalRoiHeight = Math.max(1, roiBottom - roiY);
-
-      roiCanvas.width = finalRoiWidth;
-      roiCanvas.height = finalRoiHeight;
-
-      // Draw the high-interest region at higher resolution
-      roiCtx.drawImage(
-        video,
-        roiX,
-        roiY,
-        finalRoiWidth,
-        finalRoiHeight,
-        0,
-        0,
-        finalRoiWidth,
-        finalRoiHeight
-      );
-
-      // Apply the same contrast/brightness preprocessing
-      const roiImageData = roiCtx.getImageData(0, 0, finalRoiWidth, finalRoiHeight);
-      const roiData = roiImageData.data;
-      for (let j = 0; j < roiData.length; j += 4) {
-        roiData[j] = ((roiData[j] - 128) * localContrast + 128) * localBrightness;
-        roiData[j + 1] =
-          ((roiData[j + 1] - 128) * localContrast + 128) * localBrightness;
-        roiData[j + 2] =
-          ((roiData[j + 2] - 128) * localContrast + 128) * localBrightness;
-
-        roiData[j] = Math.min(255, Math.max(0, roiData[j]));
-        roiData[j + 1] = Math.min(255, Math.max(0, roiData[j + 1]));
-        roiData[j + 2] = Math.min(255, Math.max(0, roiData[j + 2]));
-      }
-      roiCtx.putImageData(roiImageData, 0, 0);
-
-      try {
-        const roiPreds = await model.detect(roiCanvas, maxPerRegion);
-
-        // Map ROI predictions back to full-frame coordinates
-        const remappedRoiPreds = roiPreds.map((p) => {
-          const [bx, by, bw, bh] = p.bbox;
-          const fullX = roiX + bx;
-          const fullY = roiY + by;
-          return {
-            ...p,
-            bbox: [fullX, fullY, bw, bh]
-          };
-        });
-
-        const roiPersons = remappedRoiPreds.filter((p) => {
-          if (p.class !== "person") return false;
-          if (p.score < detectionThreshold) return false;
-
-          const [x, y, w, h] = p.bbox;
-          const aspectRatio = h / w;
-          if (aspectRatio < 0.5) return false;
-
-          const minSize = Math.min(videoWidth, videoHeight) * 0.02;
-          if (w < minSize || h < minSize) return false;
-
-          return true;
-        });
-
-        refinedPredictions.push(...roiPersons);
-      } catch (e) {
-        console.warn("ROI refinement detection failed:", e);
-      }
-    }
-  }
   
-  return refinedPredictions;
+  return filteredPredictions;
 }
 
 function drawCenters(predictions) {
@@ -1237,13 +1138,11 @@ async function main() {
   const maxDetectionsInput = document.getElementById("max-detections");
   const contrastFactorInput = document.getElementById("contrast-factor");
   const brightnessFactorInput = document.getElementById("brightness-factor");
-  const baseResolutionScaleInput = document.getElementById("base-resolution-scale");
-  const roiRefinementRegionsInput = document.getElementById("roi-refinement-regions");
-  const roiRefinementScaleInput = document.getElementById("roi-refinement-scale");
   const tickRateInput = document.getElementById("tick-rate");
   const dotPersistenceInput = document.getElementById("dot-persistence");
   const dotHistoryLengthInput = document.getElementById("dot-history-length");
   const dotHistorySmoothingInput = document.getElementById("dot-history-smoothing");
+  const resolutionScaleInput = document.getElementById("resolution-scale");
   const resetCounterBtn = document.getElementById("reset-counter-btn");
   const deleteLinesBtn = document.getElementById("delete-lines-btn");
   const controlsEl = document.getElementById("controls");
@@ -1272,19 +1171,11 @@ async function main() {
   const brightnessFactorValueEl = document.getElementById(
     "brightness-factor-value"
   );
-  const baseResolutionScaleValueEl = document.getElementById(
-    "base-resolution-scale-value"
-  );
-  const roiRefinementRegionsValueEl = document.getElementById(
-    "roi-refinement-regions-value"
-  );
-  const roiRefinementScaleValueEl = document.getElementById(
-    "roi-refinement-scale-value"
-  );
   const tickRateValueEl = document.getElementById("tick-rate-value");
   const dotPersistenceValueEl = document.getElementById("dot-persistence-value");
   const dotHistoryLengthValueEl = document.getElementById("dot-history-length-value");
   const dotHistorySmoothingValueEl = document.getElementById("dot-history-smoothing-value");
+  const resolutionScaleValueEl = document.getElementById("resolution-scale-value");
 
   if (purpleSizeInput) {
     const update = () => {
@@ -1428,42 +1319,6 @@ async function main() {
     update();
   }
 
-  if (baseResolutionScaleInput) {
-    const update = () => {
-      const raw = parseFloat(baseResolutionScaleInput.value);
-      const safe = Number.isFinite(raw) ? Math.min(1, Math.max(0.2, raw)) : baseResolutionScale;
-      baseResolutionScale = safe;
-      if (baseResolutionScaleValueEl)
-        baseResolutionScaleValueEl.textContent = safe.toFixed(2);
-    };
-    baseResolutionScaleInput.addEventListener("input", update);
-    update();
-  }
-
-  if (roiRefinementRegionsInput) {
-    const update = () => {
-      const raw = parseInt(roiRefinementRegionsInput.value, 10);
-      const safe = Number.isFinite(raw) ? Math.max(0, Math.min(10, raw)) : roiRefinementRegions;
-      roiRefinementRegions = safe;
-      if (roiRefinementRegionsValueEl)
-        roiRefinementRegionsValueEl.textContent = `${safe}`;
-    };
-    roiRefinementRegionsInput.addEventListener("input", update);
-    update();
-  }
-
-  if (roiRefinementScaleInput) {
-    const update = () => {
-      const raw = parseFloat(roiRefinementScaleInput.value);
-      const safe = Number.isFinite(raw) ? Math.max(1, Math.min(3, raw)) : roiRefinementScale;
-      roiRefinementScale = safe;
-      if (roiRefinementScaleValueEl)
-        roiRefinementScaleValueEl.textContent = safe.toFixed(2);
-    };
-    roiRefinementScaleInput.addEventListener("input", update);
-    update();
-  }
-
   if (tickRateInput) {
     const update = () => {
       const val = parseInt(tickRateInput.value, 10);
@@ -1471,6 +1326,20 @@ async function main() {
       detectionIntervalMs = Number.isFinite(val) ? val : detectionIntervalMs;
     };
     tickRateInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (resolutionScaleInput) {
+    const update = () => {
+      const raw = parseFloat(resolutionScaleInput.value);
+      const safe = Number.isFinite(raw) ? Math.max(0.1, Math.min(1, raw)) : resolutionScale;
+      resolutionScale = safe;
+      if (resolutionScaleValueEl)
+        resolutionScaleValueEl.textContent = safe.toFixed(2);
+    };
+    resolutionScaleInput.addEventListener("input", () => {
       update();
     });
     update();
