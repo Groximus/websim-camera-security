@@ -434,12 +434,6 @@ let dotHistoryLength = 10; // how many previous detections to use for smoothing
 let dotHistorySmoothing = 1; // strength of historical influence (0..3)
 dotTracker.setHistoryConfig(dotHistoryLength, dotHistorySmoothing);
 
-// Temporal detection fusion/tracking
-// id -> { consecutive: number, lastSeenTime: number, active: boolean }
-const detectionTracks = new Map();
-let minConsecutiveDetections = 3; // frames required before a track is considered active
-let fusionWindowMs = 1000; // how long a track stays alive without new detections
-
  // Durations & cooldown (global for all tools)
 let detectionDurationMs = 3000; // ms the blue "no count" square stays active
 let purpleRegionDurationMs = 5000; // ms the purple ID region stays after last seen
@@ -455,6 +449,14 @@ let brightnessFactor = 1.15; // brightness enhancement factor
 let detectionIntervalMs = 50;
 let lastDetectionTime = 0;
 let lastFrameTime = 0;
+
+// Temporal consistency for detections themselves
+// Require N consecutive detections before visualizing / counting,
+// and drop unstable tracks after a timeout.
+let minConsecutiveDetections = 1;
+let detectionStabilityTimeoutMs = 2000;
+let detectionFusionWindowMs = 1000;
+const detectionStability = new Map(); // id -> { count, lastSeen }
 
 // UI-controlled sizing parameters
 let purpleSizeMultiplier = 25; // controls purple rectangle size
@@ -1002,49 +1004,60 @@ function drawCenters(predictions) {
     c.id = bestId;
   });
 
-  // Update temporal detection tracks (consecutive-frame counting and fusion)
-  current.forEach((c) => {
-    let track = detectionTracks.get(c.id);
-    if (!track) {
-      track = { consecutive: 0, lastSeenTime: nowTime, active: false };
-      detectionTracks.set(c.id, track);
-    }
-    const timeSinceLast = nowTime - track.lastSeenTime;
-    // If the track was seen recently (within ~2 detection intervals), continue the streak.
-    // Otherwise, restart the consecutive count.
-    if (timeSinceLast <= detectionIntervalMs * 2) {
-      track.consecutive += 1;
-    } else {
-      track.consecutive = 1;
-    }
-    track.lastSeenTime = nowTime;
+  // Update temporal stability for detections themselves:
+  // count how many consecutive detection frames each ID has been seen in.
+  if (current.length > 0) {
+    const seenThisFrame = new Set();
+    current.forEach((c) => {
+      const existing = detectionStability.get(c.id) || { count: 0, lastSeen: 0 };
+      existing.count += 1;
+      existing.lastSeen = nowTime;
+      detectionStability.set(c.id, existing);
+      seenThisFrame.add(c.id);
+    });
 
-    if (track.consecutive >= minConsecutiveDetections) {
-      track.active = true;
+    // Drop stale entries whose last detection is too old (controls how long
+    // unstable or disappeared detections influence the visualization).
+    detectionStability.forEach((state, id) => {
+      if (nowTime - state.lastSeen > detectionStabilityTimeoutMs) {
+        detectionStability.delete(id);
+      }
+    });
+  }
+
+  // Only forward detections that have reached the required stability.
+  const stableCurrent = current.filter((c) => {
+    const state = detectionStability.get(c.id);
+    if (!state) {
+      // If we have no state (e.g. just created and timeout is 0), require at least 1 frame.
+      return minConsecutiveDetections <= 1;
     }
+    return state.count >= minConsecutiveDetections;
   });
 
-  // Deactivate / prune tracks that have been missing longer than the fusion window
-  detectionTracks.forEach((track, id) => {
-    const timeSinceLast = nowTime - track.lastSeenTime;
-    if (fusionWindowMs > 0 && timeSinceLast > fusionWindowMs) {
-      detectionTracks.delete(id);
-      // DotTracker and ID regions are cleaned up separately via their own persistence logic
-    } else if (fusionWindowMs === 0 && !current.some((c) => c.id === id)) {
-      // If fusion is disabled (0 ms window), drop tracks as soon as they miss one detection frame
-      detectionTracks.delete(id);
-    }
-  });
+  // Fuse detections over time: keep IDs "alive" using recent history even
+  // when the underlying model temporarily misses them (occlusion, back-facing, etc.).
+  const fusedDetections = [...stableCurrent];
+  if (detectionFusionWindowMs > 0 && idRegions.size > 0) {
+    const stableIds = new Set(stableCurrent.map((c) => c.id));
+    idRegions.forEach((region, id) => {
+      if (stableIds.has(id)) return;
+      if (nowTime - region.lastSeen > detectionFusionWindowMs) return;
 
-  // Only feed confirmed (temporally stable) detections into the physics-based dot tracker
-  const confirmedCenters = current
-    .filter((c) => {
-      const track = detectionTracks.get(c.id);
-      return track && track.active;
-    })
-    .map((c) => ({ id: c.id, x: c.x, y: c.y }));
+      // Use the last known region center as a synthetic detection for this frame.
+      fusedDetections.push({
+        id,
+        x: region.x,
+        y: region.y
+      });
+    });
+  }
 
-  dotTracker.updateTargetsFromCenters(confirmedCenters, nowTime);
+  // Feed fused detections into the physics-based dot tracker
+  dotTracker.updateTargetsFromCenters(
+    fusedDetections.map((c) => ({ id: c.id, x: c.x, y: c.y })),
+    nowTime
+  );
   dotTracker.step(deltaMs);
 
   // Prepare new regions for this frame
@@ -1358,7 +1371,8 @@ async function main() {
   const dotHistoryLengthInput = document.getElementById("dot-history-length");
   const dotHistorySmoothingInput = document.getElementById("dot-history-smoothing");
   const minConsecutiveDetectionsInput = document.getElementById("min-consecutive-detections");
-  const fusionWindowInput = document.getElementById("fusion-window");
+  const detectionStabilityTimeoutInput = document.getElementById("detection-stability-timeout");
+  const detectionFusionWindowInput = document.getElementById("detection-fusion-window");
   const resetCounterBtn = document.getElementById("reset-counter-btn");
   const deleteLinesBtn = document.getElementById("delete-lines-btn");
   const controlsEl = document.getElementById("controls");
@@ -1392,7 +1406,8 @@ async function main() {
   const dotHistoryLengthValueEl = document.getElementById("dot-history-length-value");
   const dotHistorySmoothingValueEl = document.getElementById("dot-history-smoothing-value");
   const minConsecutiveDetectionsValueEl = document.getElementById("min-consecutive-detections-value");
-  const fusionWindowValueEl = document.getElementById("fusion-window-value");
+  const detectionStabilityTimeoutValueEl = document.getElementById("detection-stability-timeout-value");
+  const detectionFusionWindowValueEl = document.getElementById("detection-fusion-window-value");
 
   if (purpleSizeInput) {
     const update = () => {
@@ -1594,31 +1609,37 @@ async function main() {
       const val = parseInt(minConsecutiveDetectionsInput.value, 10);
       const safeVal = Number.isFinite(val) ? Math.max(1, Math.min(10, val)) : minConsecutiveDetections;
       minConsecutiveDetections = safeVal;
-      if (minConsecutiveDetectionsValueEl)
+      if (minConsecutiveDetectionsValueEl) {
         minConsecutiveDetectionsValueEl.textContent = `${safeVal}`;
-      // Reset detection streaks when configuration changes to avoid mixing regimes
-      detectionTracks.forEach((track) => {
-        track.consecutive = 0;
-        track.active = false;
-      });
+      }
     };
-    minConsecutiveDetectionsInput.addEventListener("input", () => {
-      update();
-    });
+    minConsecutiveDetectionsInput.addEventListener("input", update);
     update();
   }
 
-  if (fusionWindowInput) {
+  if (detectionStabilityTimeoutInput) {
     const update = () => {
-      const val = parseInt(fusionWindowInput.value, 10);
-      const safeVal = Number.isFinite(val) ? Math.max(0, Math.min(5000, val)) : fusionWindowMs;
-      fusionWindowMs = safeVal;
-      if (fusionWindowValueEl)
-        fusionWindowValueEl.textContent = `${safeVal}`;
+      const val = parseInt(detectionStabilityTimeoutInput.value, 10);
+      const safeVal = Number.isFinite(val) ? Math.max(0, Math.min(5000, val)) : detectionStabilityTimeoutMs;
+      detectionStabilityTimeoutMs = safeVal;
+      if (detectionStabilityTimeoutValueEl) {
+        detectionStabilityTimeoutValueEl.textContent = `${safeVal}`;
+      }
     };
-    fusionWindowInput.addEventListener("input", () => {
-      update();
-    });
+    detectionStabilityTimeoutInput.addEventListener("input", update);
+    update();
+  }
+
+  if (detectionFusionWindowInput) {
+    const update = () => {
+      const val = parseInt(detectionFusionWindowInput.value, 10);
+      const safeVal = Number.isFinite(val) ? Math.max(0, Math.min(5000, val)) : detectionFusionWindowMs;
+      detectionFusionWindowMs = safeVal;
+      if (detectionFusionWindowValueEl) {
+        detectionFusionWindowValueEl.textContent = `${safeVal}`;
+      }
+    };
+    detectionFusionWindowInput.addEventListener("input", update);
     update();
   }
 
