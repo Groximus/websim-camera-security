@@ -54,7 +54,23 @@
       accept those predictions and drive the dots / lines exactly the same way.
 */
 import * as tf from "@tensorflow/tfjs";
-import * as cocoSsd from "@tensorflow-models/coco-ssd";
+
+/*
+  YOLO model configuration
+
+  NOTE:
+  - You MUST point `YOLO_MODEL_URL` to a hosted TF.js GraphModel of a YOLO-family detector
+    (for example a converted YOLOv5s / YOLOv8n model).
+  - The code assumes the model outputs:
+      boxes:  [1, N, 4] in [ymin, xmin, ymax, xmax] normalized (0..1) coordinates
+      scores: [1, N]
+      classes:[1, N]
+    This is a very common format in YOLO TF.js exports; if your model differs, adjust
+    the decoding in `runYoloOnCanvas`.
+*/
+const YOLO_MODEL_URL =
+  "https://your-server.com/path/to/yolo/model.json"; // TODO: set your actual YOLO model URL
+const YOLO_INPUT_SIZE = 640; // typical YOLO input resolution (adjust to match your model)
 
 const video = document.getElementById("video");
 const overlay = document.getElementById("overlay");
@@ -668,8 +684,15 @@ setInterval(() => {
 }, 1000);
 
 async function loadModel() {
-  // Use full mobilenet_v2 for better far-distance detection
-  model = await cocoSsd.load({ base: "mobilenet_v2" });
+  // Load YOLO-family detector as TF.js GraphModel
+  // You must host the model.json + shard files at YOLO_MODEL_URL.
+  try {
+    model = await tf.loadGraphModel(YOLO_MODEL_URL);
+    console.log("YOLO model loaded from", YOLO_MODEL_URL);
+  } catch (err) {
+    console.error("Failed to load YOLO model. Check YOLO_MODEL_URL.", err);
+    throw err;
+  }
 }
 
 async function setSource(source) {
@@ -758,6 +781,165 @@ function drawLinesIfAny() {
   }
 }
 
+/**
+ * Run YOLO on a preprocessed canvas and return predictions matching the
+ * existing pipeline shape: [{ bbox:[x,y,width,height], score, class: "person" }, ...]
+ */
+async function runYoloOnCanvas(tempCanvas, videoWidth, videoHeight) {
+  if (!model) return [];
+
+  // Build tensor from canvas
+  const img = tf.browser.fromPixels(tempCanvas).toFloat();
+
+  // Resize to model input size, keeping aspect ratio by letterboxing into a square
+  const inputSize = YOLO_INPUT_SIZE;
+  const maxDim = Math.max(videoWidth, videoHeight);
+  const scale = inputSize / maxDim;
+
+  const resized = tf.image.resizeBilinear(
+    img,
+    [Math.round(videoHeight * scale), Math.round(videoWidth * scale)],
+    true
+  );
+
+  // Pad to square
+  const padTop = Math.floor((inputSize - resized.shape[0]) / 2);
+  const padBottom = inputSize - resized.shape[0] - padTop;
+  const padLeft = Math.floor((inputSize - resized.shape[1]) / 2);
+  const padRight = inputSize - resized.shape[1] - padLeft;
+
+  const padded = tf.pad(resized, [
+    [padTop, padBottom],
+    [padLeft, padRight],
+    [0, 0]
+  ]);
+
+  // Normalize 0..255 -> 0..1
+  const normalized = padded.div(255.0);
+  const input = normalized.expandDims(0); // [1, H, W, 3]
+
+  let outputs;
+  try {
+    // Many YOLO TF.js exports require executeAsync
+    outputs = await model.executeAsync(input);
+  } catch (err) {
+    console.error("YOLO executeAsync failed. Check model format.", err);
+    img.dispose();
+    resized.dispose();
+    padded.dispose();
+    normalized.dispose();
+    input.dispose();
+    if (Array.isArray(outputs)) outputs.forEach((t) => t.dispose());
+    return [];
+  }
+
+  // Support models that return an array [boxes, scores, classes, ...]
+  const boxesTensor = Array.isArray(outputs) ? outputs[0] : outputs["boxes"];
+  const scoresTensor = Array.isArray(outputs) ? outputs[1] : outputs["scores"];
+  const classesTensor = Array.isArray(outputs) ? outputs[2] : outputs["classes"];
+
+  if (!boxesTensor || !scoresTensor || !classesTensor) {
+    console.error("YOLO outputs do not match expected [boxes, scores, classes] format.");
+    img.dispose();
+    resized.dispose();
+    padded.dispose();
+    normalized.dispose();
+    input.dispose();
+    if (Array.isArray(outputs)) outputs.forEach((t) => t.dispose());
+    return [];
+  }
+
+  const boxesData = await boxesTensor.data();
+  const scoresData = await scoresTensor.data();
+  const classesData = await classesTensor.data();
+
+  const numBoxes = boxesTensor.shape[1] || boxesTensor.shape[0];
+  const boxesForNms = [];
+  const scoresForNms = [];
+  const candidates = [];
+
+  for (let i = 0; i < numBoxes; i++) {
+    const score = scoresData[i];
+    if (!Number.isFinite(score) || score < detectionThreshold) continue;
+
+    const cls = classesData[i];
+    // Most COCO-style YOLO models use class 0 for "person"
+    if (cls !== 0) continue;
+
+    const ymin = boxesData[i * 4 + 0];
+    const xmin = boxesData[i * 4 + 1];
+    const ymax = boxesData[i * 4 + 2];
+    const xmax = boxesData[i * 4 + 3];
+
+    boxesForNms.push([xmin, ymin, xmax, ymax]); // [x1,y1,x2,y2] for NMS
+    scoresForNms.push(score);
+  }
+
+  let finalPredictions = [];
+  if (boxesForNms.length > 0) {
+    const boxesTensorNms = tf.tensor2d(boxesForNms);
+    const scoresTensorNms = tf.tensor1d(scoresForNms);
+
+    const maxOutputSize = Math.min(maxDetections, boxesForNms.length);
+    const iouThreshold = 0.5;
+    const scoreThreshold = detectionThreshold;
+
+    const selectedIdxTensor = await tf.image.nonMaxSuppressionAsync(
+      boxesTensorNms,
+      scoresTensorNms,
+      maxOutputSize,
+      iouThreshold,
+      scoreThreshold
+    );
+    const selectedIdx = await selectedIdxTensor.data();
+
+    selectedIdx.forEach((idx) => {
+      const [x1, y1, x2, y2] = boxesForNms[idx];
+      const score = scoresForNms[idx];
+
+      // Undo letterboxing + scaling back to original video coordinates
+      const boxWidth = (x2 - x1) * inputSize;
+      const boxHeight = (y2 - y1) * inputSize;
+      const cx = x1 * inputSize + boxWidth / 2 - padLeft;
+      const cy = y1 * inputSize + boxHeight / 2 - padTop;
+
+      const scaleBack = maxDim / inputSize;
+      const centerX = cx * scaleBack;
+      const centerY = cy * scaleBack;
+      const width = boxWidth * scaleBack;
+      const height = boxHeight * scaleBack;
+
+      // Convert center-based back to top-left based bbox in video space
+      const x = centerX - width / 2;
+      const y = centerY - height / 2;
+
+      finalPredictions.push({
+        bbox: [x, y, width, height],
+        score,
+        class: "person"
+      });
+    });
+
+    boxesTensorNms.dispose();
+    scoresTensorNms.dispose();
+    selectedIdxTensor.dispose();
+  }
+
+  // Dispose intermediates
+  img.dispose();
+  resized.dispose();
+  padded.dispose();
+  normalized.dispose();
+  input.dispose();
+  if (Array.isArray(outputs)) {
+    outputs.forEach((t) => t.dispose());
+  } else if (outputs && typeof outputs.dispose === "function") {
+    outputs.dispose();
+  }
+
+  return finalPredictions;
+}
+
 async function performEnhancedDetection() {
   // Create temporary canvas for preprocessing
   const tempCanvas = document.createElement("canvas");
@@ -798,31 +980,22 @@ async function performEnhancedDetection() {
 
   tempCtx.putImageData(imageData, 0, 0);
 
-  // Detect with enhanced image using configurable maxDetections
-  const predictions = await model.detect(tempCanvas, maxDetections);
+  // Detect with YOLO using configurable maxDetections / detectionThreshold
+  const predictions = await runYoloOnCanvas(tempCanvas, videoWidth, videoHeight);
 
-  // Filter for persons using configurable detectionThreshold
-  const personPredictions = predictions.filter((p) => {
-    if (p.class !== "person") return false;
-    return p.score >= detectionThreshold;
-  });
-  
   // Additional filtering for full-body detections (security camera perspective)
-  const filteredPredictions = personPredictions.filter(p => {
+  const filteredPredictions = predictions.filter((p) => {
     const [x, y, width, height] = p.bbox;
     const aspectRatio = height / width;
-    
-    // Full body typically has height > width (aspect ratio > 1)
-    // But we're lenient to catch various poses and distances
-    if (aspectRatio < 0.5) return false; // Too wide, likely not full body
-    
-    // Size filtering - ensure detection is reasonable
-    const minSize = Math.min(videoWidth, videoHeight) * 0.02; // At least 2% of frame
+
+    if (aspectRatio < 0.5) return false;
+
+    const minSize = Math.min(videoWidth, videoHeight) * 0.02;
     if (width < minSize || height < minSize) return false;
-    
+
     return true;
   });
-  
+
   return filteredPredictions;
 }
 
