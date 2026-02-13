@@ -44,6 +44,11 @@ let idRegions = new Map(); // id -> { x, y, width, height, lastSeen }
 let nextPersonId = 1;
 let freeIds = []; // pool of reusable IDs whose purple regions have expired
 
+// Smooth movement animation for detection dots
+let lastDetections = [];
+let personAnimations = new Map(); // id -> { fromX, fromY, toX, toY, startTime }
+const dotAnimationDurationMs = 250; // duration of the smooth travel between positions
+
  // Durations & cooldown (global for all tools)
 let detectionDurationMs = 3000; // ms the blue "no count" square stays active
 let purpleRegionDurationMs = 5000; // ms the purple ID region stays after last seen
@@ -599,6 +604,14 @@ function drawCenters(predictions) {
     c.id = bestId;
   });
 
+  // Clean up animations for IDs that no longer exist
+  const currentIds = new Set(current.map((c) => c.id));
+  personAnimations.forEach((_, id) => {
+    if (!currentIds.has(id)) {
+      personAnimations.delete(id);
+    }
+  });
+
   // Prepare new regions for this frame
   const newIdRegions = new Map();
 
@@ -610,7 +623,50 @@ function drawCenters(predictions) {
 
   // Draw per-person items and handle counting
   current.forEach((c) => {
-    const { x: centerX, y: centerY, id } = c;
+    const { x: centerXRaw, y: centerYRaw, id } = c;
+
+    // Smooth animation of centers between detections
+    let anim = personAnimations.get(id);
+    let centerX = centerXRaw;
+    let centerY = centerYRaw;
+
+    if (!anim) {
+      // First time we see this ID: no movement yet
+      anim = {
+        fromX: centerXRaw,
+        fromY: centerYRaw,
+        toX: centerXRaw,
+        toY: centerYRaw,
+        startTime: nowTime
+      };
+      personAnimations.set(id, anim);
+    } else {
+      // Compute current animated position based on previous from/to
+      const elapsed = nowTime - anim.startTime;
+      const t = Math.max(
+        0,
+        Math.min(1, elapsed / dotAnimationDurationMs)
+      );
+      const currentPosX = anim.fromX + (anim.toX - anim.fromX) * t;
+      const currentPosY = anim.fromY + (anim.toY - anim.fromY) * t;
+
+      // If the new raw center changed from the last target, start a new animation
+      if (
+        Math.hypot(centerXRaw - anim.toX, centerYRaw - anim.toY) > 0.5
+      ) {
+        anim.fromX = currentPosX;
+        anim.fromY = currentPosY;
+        anim.toX = centerXRaw;
+        anim.toY = centerYRaw;
+        anim.startTime = nowTime;
+        centerX = currentPosX; // start from where we are now
+        centerY = currentPosY;
+      } else {
+        // Continue existing animation towards the same target
+        centerX = currentPosX;
+        centerY = currentPosY;
+      }
+    }
 
     const radius =
       (Math.max(videoWidth, videoHeight) * 0.0025 + 1) * dpr * dotSizeMultiplier;
@@ -796,20 +852,20 @@ async function detectFrame() {
   }
 
   const now = performance.now();
-  let predictions = [];
 
   if (now - lastDetectionTime >= detectionIntervalMs) {
     lastDetectionTime = now;
     try {
       // Enhanced detection for security camera scenarios
-      predictions = await performEnhancedDetection();
+      lastDetections = await performEnhancedDetection();
     } catch (err) {
       console.error("Detection error:", err);
     }
   }
 
-  // Always redraw overlay (lines, lingering regions, etc.)
-  drawCenters(predictions);
+  // Always redraw overlay (lines, lingering regions, etc.) using the latest detections,
+  // so the animation between positions can be rendered smoothly every frame.
+  drawCenters(lastDetections);
 
   requestAnimationFrame(detectFrame);
 }
