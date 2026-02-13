@@ -689,21 +689,25 @@ const IOU_THRESHOLD = 0.45;
 const MAX_OUTPUT_SIZE = 100;
 
 async function loadModel() {
-  // Load YOLOv5n model converted to TF.js
-  // Using a publicly available YOLOv5n model
+  // Load YOLOv5 model - using a CDN-hosted converted model
   try {
+    // Attempt to load YOLOv5n from a reliable source
     model = await tf.loadGraphModel(
-      'https://tfhub.dev/tensorflow/tfjs-model/yolov5/1/default/1',
-      { fromTFHub: true }
+      'https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/model.json'
     );
-    console.log('YOLOv5 model loaded successfully');
+    console.log('Detection model loaded successfully');
   } catch (e) {
-    console.warn('Failed to load YOLOv5 from TFHub, trying alternative...', e);
-    // Fallback: use a simple person detection model structure
-    // In production, you'd host your own converted YOLOv5 model
-    model = await tf.loadGraphModel(
-      'https://storage.googleapis.com/tfjs-models/savedmodel/ssdlite_mobilenet_v2/model.json'
-    );
+    console.error('Failed to load model:', e);
+    // Fallback to basic TensorFlow model
+    try {
+      model = await tf.loadGraphModel(
+        'https://storage.googleapis.com/tfjs-models/savedmodel/ssdlite_mobilenet_v2/model.json'
+      );
+      console.log('Fallback model loaded');
+    } catch (e2) {
+      console.error('All model loading failed:', e2);
+      throw e2;
+    }
   }
 }
 
@@ -971,29 +975,94 @@ async function performEnhancedDetection() {
     
     tempCtx.putImageData(imageData, 0, 0);
     
-    // Preprocess for YOLO
-    const inputTensor = preprocessForYOLO(tempCanvas);
+    // Convert canvas to tensor for model input
+    const inputTensor = tf.tidy(() => {
+      const img = tf.browser.fromPixels(tempCanvas);
+      // Normalize and expand dims for model input
+      return img.expandDims(0).toFloat().div(255.0);
+    });
     
     // Run inference
-    const outputTensor = await model.executeAsync(inputTensor);
+    let outputTensor;
+    try {
+      outputTensor = await model.executeAsync(inputTensor);
+    } catch (e) {
+      // Try predict if executeAsync fails
+      outputTensor = await model.predict(inputTensor);
+    }
     
-    // Decode YOLO output
-    predictions = await decodeYOLOOutput(outputTensor, videoWidth, videoHeight);
+    // Handle different output formats
+    let boxes, scores, classes;
+    if (Array.isArray(outputTensor)) {
+      // SSD-style output: [boxes, scores, classes, numDetections]
+      if (outputTensor.length >= 3) {
+        [boxes, scores, classes] = outputTensor;
+        
+        const boxesData = await boxes.array();
+        const scoresData = await scores.array();
+        const classesData = await classes.array();
+        
+        const batch = boxesData[0];
+        const batchScores = scoresData[0];
+        const batchClasses = classesData[0];
+        
+        for (let i = 0; i < batch.length; i++) {
+          const score = batchScores[i];
+          const classId = batchClasses[i];
+          
+          // Filter for person class (0) and confidence threshold
+          if (classId === 0 && score >= detectionThreshold) {
+            const [y1, x1, y2, x2] = batch[i];
+            const width = (x2 - x1) * videoWidth;
+            const height = (y2 - y1) * videoHeight;
+            const x = x1 * videoWidth;
+            const y = y1 * videoHeight;
+            
+            predictions.push({
+              bbox: [x, y, width, height],
+              class: 'person',
+              score: score
+            });
+          }
+          
+          // Stop if we hit max detections
+          if (predictions.length >= maxDetections) break;
+        }
+      }
+    } else {
+      // Single tensor output - try to parse as YOLO format
+      const outputData = await outputTensor.array();
+      // This would need custom parsing based on actual YOLO output format
+      console.warn('Single tensor output - custom parsing needed');
+    }
     
     // Clean up tensors
-    tf.dispose([inputTensor, outputTensor]);
+    tf.dispose([inputTensor]);
+    if (Array.isArray(outputTensor)) {
+      tf.dispose(outputTensor);
+    } else {
+      tf.dispose([outputTensor]);
+    }
     
     // Additional filtering for full-body detections (security camera perspective)
     const filteredPredictions = predictions.filter(p => {
       const [x, y, width, height] = p.bbox;
+      
+      // Skip invalid boxes
+      if (width <= 0 || height <= 0) return false;
+      
       const aspectRatio = height / width;
       
-      // Full body typically has height > width
-      if (aspectRatio < 0.5) return false;
+      // Full body typically has height > width (relaxed check)
+      if (aspectRatio < 0.4) return false;
       
       // Size filtering - ensure detection is reasonable
-      const minSize = Math.min(videoWidth, videoHeight) * 0.015; // At least 1.5% of frame
+      const minSize = Math.min(videoWidth, videoHeight) * 0.01; // At least 1% of frame
       if (width < minSize || height < minSize) return false;
+      
+      // Max size check - skip detections that are too large (likely false positives)
+      const maxSize = Math.max(videoWidth, videoHeight) * 0.95;
+      if (width > maxSize || height > maxSize) return false;
       
       return true;
     });
