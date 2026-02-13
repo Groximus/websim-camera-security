@@ -4,7 +4,6 @@ import * as cocoSsd from "@tensorflow-models/coco-ssd";
 const video = document.getElementById("video");
 const overlay = document.getElementById("overlay");
 const ctx = overlay.getContext("2d", { willReadFrequently: false });
-const cameraContainer = document.getElementById("camera-container");
 const lineToolBtn = document.getElementById("line-tool-btn");
 const eraseToolBtn = document.getElementById("erase-tool-btn");
 const topButtons = document.getElementById("top-buttons");
@@ -299,7 +298,7 @@ async function setupCamera() {
 
     return new Promise((resolve) => {
       video.onloadedmetadata = () => {
-        updateCameraContainerAspectRatio();
+        updateContainerAspectRatio();
         resizeCanvas();
         resolve();
       };
@@ -334,7 +333,7 @@ async function setupScreenCapture() {
 
     return new Promise((resolve) => {
       video.onloadedmetadata = () => {
-        updateCameraContainerAspectRatio();
+        updateContainerAspectRatio();
         resizeCanvas();
         resolve();
       };
@@ -344,22 +343,27 @@ async function setupScreenCapture() {
   }
 }
 
+function updateContainerAspectRatio() {
+  if (!video.videoWidth || !video.videoHeight) return;
+  
+  const aspectRatio = video.videoWidth / video.videoHeight;
+  const cameraContainer = document.getElementById("camera-container");
+  if (cameraContainer) {
+    cameraContainer.style.aspectRatio = `${aspectRatio}`;
+  }
+}
+
 function resizeCanvas() {
   const dpr = window.devicePixelRatio || 1;
 
   if (!video.videoWidth || !video.videoHeight) return;
 
+  updateContainerAspectRatio();
+
   overlay.width = video.videoWidth * dpr;
   overlay.height = video.videoHeight * dpr;
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-}
-
-function updateCameraContainerAspectRatio() {
-  if (!cameraContainer || !video.videoWidth || !video.videoHeight) return;
-  const ratio = video.videoWidth / video.videoHeight;
-  if (!Number.isFinite(ratio) || ratio <= 0) return;
-  cameraContainer.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
 }
 
 function renderCounters() {
@@ -582,8 +586,30 @@ function setupLineTool() {
 }
 
 window.addEventListener("resize", () => {
+  updateContainerAspectRatio();
   resizeCanvas();
 });
+
+// Monitor video dimension changes (for YouTube or dynamic sources)
+video.addEventListener("resize", () => {
+  updateContainerAspectRatio();
+  resizeCanvas();
+});
+
+// Additional safeguard for video dimension changes
+setInterval(() => {
+  if (video.videoWidth && video.videoHeight) {
+    const cameraContainer = document.getElementById("camera-container");
+    if (cameraContainer) {
+      const currentAspect = cameraContainer.style.aspectRatio;
+      const videoAspect = `${video.videoWidth / video.videoHeight}`;
+      if (currentAspect !== videoAspect) {
+        updateContainerAspectRatio();
+        resizeCanvas();
+      }
+    }
+  }
+}, 1000);
 
 async function loadModel() {
   // Use full mobilenet_v2 for better far-distance detection
