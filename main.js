@@ -1077,7 +1077,7 @@ async function main() {
     const update = () => {
       const val = parseInt(tickRateInput.value, 10);
       if (tickRateValueEl) tickRateValueEl.textContent = `${val}`;
-      detectionIntervalMs = val || detectionIntervalMs;
+      detectionIntervalMs = Number.isFinite(val) ? val : detectionIntervalMs;
     };
     tickRateInput.addEventListener("input", () => {
       update();
