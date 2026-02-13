@@ -4,10 +4,7 @@ import * as cocoSsd from "@tensorflow-models/coco-ssd";
 const video = document.getElementById("video");
 const overlay = document.getElementById("overlay");
 const ctx = overlay.getContext("2d", { willReadFrequently: false });
-
-// Dedicated offscreen canvas used only for detection; resolution is dynamically scaled
-const detectionCanvas = document.createElement("canvas");
-const detectionCtx = detectionCanvas.getContext("2d", { willReadFrequently: true });
+const cameraContainer = document.getElementById("camera-container");
 const lineToolBtn = document.getElementById("line-tool-btn");
 const eraseToolBtn = document.getElementById("erase-tool-btn");
 const topButtons = document.getElementById("top-buttons");
@@ -302,6 +299,7 @@ async function setupCamera() {
 
     return new Promise((resolve) => {
       video.onloadedmetadata = () => {
+        updateCameraContainerAspectRatio();
         resizeCanvas();
         resolve();
       };
@@ -336,6 +334,7 @@ async function setupScreenCapture() {
 
     return new Promise((resolve) => {
       video.onloadedmetadata = () => {
+        updateCameraContainerAspectRatio();
         resizeCanvas();
         resolve();
       };
@@ -354,6 +353,13 @@ function resizeCanvas() {
   overlay.height = video.videoHeight * dpr;
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function updateCameraContainerAspectRatio() {
+  if (!cameraContainer || !video.videoWidth || !video.videoHeight) return;
+  const ratio = video.videoWidth / video.videoHeight;
+  if (!Number.isFinite(ratio) || ratio <= 0) return;
+  cameraContainer.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
 }
 
 function renderCounters() {
