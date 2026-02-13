@@ -241,6 +241,7 @@ const dotTracker = new DotTracker();
 let dotPersistenceMs = 2000; // how long to keep dots visible after last detection
 let dotHistoryLength = 10; // how many previous detections to use for smoothing
 let dotHistorySmoothing = 1; // strength of historical influence (0..3)
+let rotationDegrees = 0; // rotation angle for squares in degrees
 dotTracker.setHistoryConfig(dotHistoryLength, dotHistorySmoothing);
 
  // Durations & cooldown (global for all tools)
@@ -884,11 +885,19 @@ function drawCenters(predictions) {
         if (nowTime - lastInfo.createdAt <= detectionDurationMs) {
           const { x: lx, y: ly, areaSize } = lastInfo;
           const half = areaSize / 2;
+          
+          ctx.save();
+          ctx.translate(lx, ly);
+          ctx.rotate((rotationDegrees * Math.PI) / 180);
+          ctx.translate(-lx, -ly);
+          
           ctx.beginPath();
           ctx.lineWidth = 2 * dpr;
           ctx.strokeStyle = "rgba(80, 160, 255, 0.9)";
           ctx.rect(lx - half, ly - half, areaSize, areaSize);
           ctx.stroke();
+          
+          ctx.restore();
         } else {
           tool.lastCountInfoById.delete(id);
         }
@@ -896,6 +905,11 @@ function drawCenters(predictions) {
     });
 
     // Draw purple rectangle for ID region around the dot
+    ctx.save();
+    ctx.translate(centerX, centerY);
+    ctx.rotate((rotationDegrees * Math.PI) / 180);
+    ctx.translate(-centerX, -centerY);
+    
     ctx.beginPath();
     ctx.lineWidth = 2 * dpr;
     ctx.strokeStyle = "rgba(180, 80, 255, 0.95)";
@@ -906,6 +920,8 @@ function drawCenters(predictions) {
       regionHalfSize * 2
     );
     ctx.stroke();
+    
+    ctx.restore();
 
     // Determine which tools this person is near a line for
     const nearToolIds = new Set();
@@ -1008,11 +1024,19 @@ function drawCenters(predictions) {
     newIdRegions.set(id, region);
 
     const { x, y, width, height } = region;
+    
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate((rotationDegrees * Math.PI) / 180);
+    ctx.translate(-x, -y);
+    
     ctx.beginPath();
     ctx.lineWidth = 2 * dpr;
     ctx.strokeStyle = "rgba(180, 80, 255, 0.5)";
     ctx.rect(x - width / 2, y - height / 2, width, height);
     ctx.stroke();
+    
+    ctx.restore();
   });
 
   // Release IDs whose regions expired
@@ -1158,6 +1182,7 @@ async function main() {
   const dotPersistenceInput = document.getElementById("dot-persistence");
   const dotHistoryLengthInput = document.getElementById("dot-history-length");
   const dotHistorySmoothingInput = document.getElementById("dot-history-smoothing");
+  const rotationInput = document.getElementById("rotation");
   const resetCounterBtn = document.getElementById("reset-counter-btn");
   const deleteLinesBtn = document.getElementById("delete-lines-btn");
   const controlsEl = document.getElementById("controls");
@@ -1190,6 +1215,7 @@ async function main() {
   const dotPersistenceValueEl = document.getElementById("dot-persistence-value");
   const dotHistoryLengthValueEl = document.getElementById("dot-history-length-value");
   const dotHistorySmoothingValueEl = document.getElementById("dot-history-smoothing-value");
+  const rotationValueEl = document.getElementById("rotation-value");
 
   if (purpleSizeInput) {
     const update = () => {
@@ -1381,6 +1407,18 @@ async function main() {
       dotTracker.setHistoryConfig(dotHistoryLength, dotHistorySmoothing);
     };
     dotHistorySmoothingInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (rotationInput) {
+    const update = () => {
+      const val = parseInt(rotationInput.value, 10);
+      rotationDegrees = Number.isFinite(val) ? val : 0;
+      if (rotationValueEl) rotationValueEl.textContent = `${rotationDegrees}°`;
+    };
+    rotationInput.addEventListener("input", () => {
       update();
     });
     update();
