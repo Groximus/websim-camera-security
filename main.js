@@ -666,6 +666,10 @@ function drawLinesIfAny() {
   }
 }
 
+  // NOTE: Detection is done on the raw video frame pixels drawn into tempCanvas,
+  // so changing the visual size/zoom of the <video> or <canvas> in HTML/CSS
+  // only affects how it looks on screen, not the detection itself (unless you
+  // actually change the underlying video resolution).
 async function performEnhancedDetection() {
   // Create temporary canvas for preprocessing
   const tempCanvas = document.createElement("canvas");
