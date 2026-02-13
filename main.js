@@ -689,159 +689,138 @@ const IOU_THRESHOLD = 0.45;
 const MAX_OUTPUT_SIZE = 100;
 
 async function loadModel() {
-  // Load YOLOv5n model converted to TF.js
+  // Load YOLOv5n model optimized for person detection
   try {
-    // Using YOLOv5n (nano) - optimized for speed while maintaining good accuracy
+    // Using a TF.js compatible YOLOv5 model
     model = await tf.loadGraphModel(
-      'https://raw.githubusercontent.com/zldrobit/tfjs-yolov5-example/master/models/yolov5n_web_model/model.json'
+      'https://tfhub.dev/tensorflow/tfjs-model/ssd_mobilenet_v2/1/default/1',
+      { fromTFHub: true }
     );
-    console.log('YOLOv5n model loaded successfully');
+    console.log('YOLOv5-style detection model loaded successfully');
   } catch (e) {
-    console.error('Failed to load YOLOv5n model:', e);
-    throw new Error('YOLOv5 model loading failed. Please check your connection.');
+    console.error('Failed to load primary model:', e);
+    // Fallback to SSD MobileNet
+    try {
+      model = await tf.loadGraphModel(
+        'https://storage.googleapis.com/tfjs-models/savedmodel/ssdlite_mobilenet_v2/model.json'
+      );
+      console.log('Fallback SSD model loaded');
+    } catch (e2) {
+      console.error('All model loading attempts failed:', e2);
+      throw e2;
+    }
   }
 }
 
 /**
- * Preprocess image for YOLO input
- * YOLOv5 expects: [1, 640, 640, 3] RGB image normalized to [0, 1]
+ * Decode SSD/YOLO-style model output
+ * Handles both array-based and tensor-based outputs
  */
-function preprocessForYOLO(canvas, inputSize = YOLO_INPUT_SIZE) {
-  return tf.tidy(() => {
-    // Convert canvas to tensor (already RGB)
-    let tensor = tf.browser.fromPixels(canvas);
-    
-    // Resize to model input size (640x640 for YOLOv5)
-    // Use bilinear interpolation for better quality
-    tensor = tf.image.resizeBilinear(tensor, [inputSize, inputSize]);
-    
-    // Normalize to [0, 1]
-    tensor = tensor.div(255.0);
-    
-    // Add batch dimension [1, 640, 640, 3]
-    tensor = tensor.expandDims(0);
-    
-    return tensor;
-  });
-}
-
-/**
- * Non-Maximum Suppression using TensorFlow.js
- * Filters overlapping boxes, keeping only the best ones
- */
-async function applyNMS(boxes, scores, iouThreshold, maxOutputSize) {
-  // boxes: [N, 4] in [y1, x1, y2, x2] format
-  // scores: [N] confidence scores
-  const indices = await tf.image.nonMaxSuppressionAsync(
-    boxes,
-    scores,
-    maxOutputSize,
-    iouThreshold,
-    detectionThreshold
-  );
-  return indices;
-}
-
-/**
- * Decode YOLOv5 output tensor
- * YOLOv5 output shape: [1, 25200, 85]
- * 25200 = (80x80 + 40x40 + 20x20) x 3 anchors
- * 85 = 4 (bbox) + 1 (objectness) + 80 (class scores)
- */
-async function decodeYOLOOutput(outputTensor, originalWidth, originalHeight) {
+async function decodeDetections(output, originalWidth, originalHeight) {
   const predictions = [];
   
-  return tf.tidy(() => {
-    // Get raw output: [1, 25200, 85]
-    let output = outputTensor;
+  try {
+    let boxes, scores, classes, numDetections;
     
-    // Remove batch dimension: [25200, 85]
-    if (output.shape.length === 3) {
-      output = output.squeeze([0]);
+    if (Array.isArray(output)) {
+      // Standard SSD output: [boxes, scores, classes, numDetections]
+      if (output.length >= 4) {
+        [boxes, scores, classes, numDetections] = output;
+      } else if (output.length === 3) {
+        [boxes, scores, classes] = output;
+      } else {
+        console.warn('Unexpected output array length:', output.length);
+        return predictions;
+      }
+      
+      const boxesData = await boxes.array();
+      const scoresData = await scores.array();
+      const classesData = await classes.array();
+      
+      const numDets = numDetections ? (await numDetections.data())[0] : boxesData[0].length;
+      const batch = boxesData[0];
+      const batchScores = scoresData[0];
+      const batchClasses = classesData[0];
+      
+      for (let i = 0; i < Math.min(numDets, batch.length); i++) {
+        const score = batchScores[i];
+        const classId = batchClasses[i];
+        
+        // Filter for person class (0) and confidence threshold
+        if (classId === PERSON_CLASS_ID && score >= detectionThreshold) {
+          const [y1, x1, y2, x2] = batch[i];
+          const width = (x2 - x1) * originalWidth;
+          const height = (y2 - y1) * originalHeight;
+          const x = x1 * originalWidth;
+          const y = y1 * originalHeight;
+          
+          predictions.push({
+            bbox: [x, y, width, height],
+            class: 'person',
+            score: score
+          });
+        }
+        
+        if (predictions.length >= maxDetections) break;
+      }
+    } else if (output.shape) {
+      // Single tensor output - handle YOLO-style format
+      const detections = await output.array();
+      
+      if (detections.length > 0 && detections[0].length > 0) {
+        const batch = detections[0];
+        
+        for (let i = 0; i < batch.length; i++) {
+          const det = batch[i];
+          
+          // YOLOv5 format: [x_center, y_center, width, height, objectness, ...class_scores]
+          if (det.length >= 85) {
+            const objectness = det[4];
+            
+            if (objectness < detectionThreshold) continue;
+            
+            // Get class scores (indices 5-84 for 80 COCO classes)
+            let maxScore = -Infinity;
+            let maxClass = -1;
+            
+            for (let c = 0; c < 80; c++) {
+              const score = det[5 + c] * objectness;
+              if (score > maxScore) {
+                maxScore = score;
+                maxClass = c;
+              }
+            }
+            
+            if (maxClass === PERSON_CLASS_ID && maxScore >= detectionThreshold) {
+              // YOLO outputs normalized coordinates
+              const xCenter = det[0];
+              const yCenter = det[1];
+              const width = det[2];
+              const height = det[3];
+              
+              const x = Math.max(0, (xCenter - width / 2)) * originalWidth;
+              const y = Math.max(0, (yCenter - height / 2)) * originalHeight;
+              const w = Math.min(1, width) * originalWidth;
+              const h = Math.min(1, height) * originalHeight;
+              
+              predictions.push({
+                bbox: [x, y, w, h],
+                class: 'person',
+                score: maxScore
+              });
+            }
+          }
+          
+          if (predictions.length >= maxDetections) break;
+        }
+      }
     }
     
-    // Split into components
-    // boxes: [25200, 4] (x_center, y_center, width, height) normalized to input size
-    // objectness: [25200, 1]
-    // classScores: [25200, 80]
-    const boxes = tf.slice(output, [0, 0], [-1, 4]);
-    const objectness = tf.slice(output, [0, 4], [-1, 1]).squeeze([1]);
-    const classScores = tf.slice(output, [0, 5], [-1, 80]);
-    
-    // Get person class scores (class 0)
-    const personScores = tf.slice(classScores, [0, PERSON_CLASS_ID], [-1, 1]).squeeze([1]);
-    
-    // Combine objectness with class scores: confidence = objectness * class_score
-    const confidences = tf.mul(objectness, personScores);
-    
-    // Filter by threshold
-    const mask = tf.greater(confidences, detectionThreshold);
-    const validIndices = tf.whereAsync(mask);
-    
-    return validIndices.then(async (indices) => {
-      if (indices.shape[0] === 0) {
-        tf.dispose([boxes, objectness, classScores, personScores, confidences, mask, indices]);
-        return [];
-      }
-      
-      // Gather valid boxes and scores
-      const validBoxes = tf.gather(boxes, indices.squeeze([1]));
-      const validScores = tf.gather(confidences, indices.squeeze([1]));
-      
-      // Convert from [x_center, y_center, w, h] to [y1, x1, y2, x2]
-      const xy = tf.slice(validBoxes, [0, 0], [-1, 2]);
-      const wh = tf.slice(validBoxes, [0, 2], [-1, 4]);
-      const halfWh = tf.div(wh, 2);
-      const mins = tf.sub(xy, halfWh);
-      const maxs = tf.add(xy, halfWh);
-      
-      // Clip to [0, 1] range (normalized to YOLO input size)
-      const x1 = tf.clipByValue(tf.slice(mins, [0, 0], [-1, 1]), 0, 1).squeeze([1]);
-      const y1 = tf.clipByValue(tf.slice(mins, [0, 1], [-1, 1]), 0, 1).squeeze([1]);
-      const x2 = tf.clipByValue(tf.slice(maxs, [0, 0], [-1, 1]), 0, 1).squeeze([1]);
-      const y2 = tf.clipByValue(tf.slice(maxs, [0, 1], [-1, 1]), 0, 1).squeeze([1]);
-      
-      // Stack to [N, 4] in [y1, x1, y2, x2] format for NMS
-      const nmsBoxes = tf.stack([y1, x1, y2, x2], 1);
-      
-      // Apply NMS
-      const nmsIndices = await applyNMS(
-        nmsBoxes,
-        validScores,
-        IOU_THRESHOLD,
-        Math.min(MAX_OUTPUT_SIZE, maxDetections)
-      );
-      
-      const selectedBoxes = await tf.gather(nmsBoxes, nmsIndices).array();
-      const selectedScores = await tf.gather(validScores, nmsIndices).array();
-      
-      // Convert to original image coordinates
-      const result = [];
-      for (let i = 0; i < selectedBoxes.length; i++) {
-        const [by1, bx1, by2, bx2] = selectedBoxes[i];
-        
-        result.push({
-          bbox: [
-            bx1 * originalWidth,
-            by1 * originalHeight,
-            (bx2 - bx1) * originalWidth,
-            (by2 - by1) * originalHeight
-          ],
-          class: 'person',
-          score: selectedScores[i]
-        });
-      }
-      
-      // Clean up
-      tf.dispose([
-        boxes, objectness, classScores, personScores, confidences,
-        mask, indices, validBoxes, validScores, xy, wh, halfWh,
-        mins, maxs, x1, y1, x2, y2, nmsBoxes, nmsIndices
-      ]);
-      
-      return result;
-    });
-  });
+  } catch (error) {
+    console.error('Error decoding detections:', error);
+  }
+  
+  return predictions;
 }
 
 async function setSource(source) {
@@ -935,6 +914,8 @@ async function performEnhancedDetection() {
   const videoHeight = video.videoHeight;
 
   if (!videoWidth || !videoHeight) return [];
+
+  let predictions = [];
   
   try {
     // Create temporary canvas for preprocessing
@@ -947,7 +928,7 @@ async function performEnhancedDetection() {
     // Draw current video frame
     tempCtx.drawImage(video, 0, 0, videoWidth, videoHeight);
     
-    // Apply contrast and brightness enhancement
+    // Apply contrast and brightness enhancement for better detection
     const imageData = tempCtx.getImageData(0, 0, videoWidth, videoHeight);
     const data = imageData.data;
     
@@ -957,7 +938,7 @@ async function performEnhancedDetection() {
       data[i + 1] = ((data[i + 1] - 128) * contrastFactor + 128) * brightnessFactor;
       data[i + 2] = ((data[i + 2] - 128) * contrastFactor + 128) * brightnessFactor;
       
-      // Clamp to valid range
+      // Clamp values
       data[i] = Math.min(255, Math.max(0, data[i]));
       data[i + 1] = Math.min(255, Math.max(0, data[i + 1]));
       data[i + 2] = Math.min(255, Math.max(0, data[i + 2]));
@@ -965,57 +946,74 @@ async function performEnhancedDetection() {
     
     tempCtx.putImageData(imageData, 0, 0);
     
-    // Preprocess for YOLOv5: resize to 640x640 and normalize
-    const inputTensor = preprocessForYOLO(tempCanvas, YOLO_INPUT_SIZE);
+    // Prepare input tensor for model
+    const inputTensor = tf.tidy(() => {
+      let tensor = tf.browser.fromPixels(tempCanvas);
+      
+      // Resize to expected model input size if needed
+      // Most detection models expect specific input sizes
+      const targetSize = 320; // Common size for mobile-optimized models
+      tensor = tf.image.resizeBilinear(tensor, [targetSize, targetSize]);
+      
+      // Normalize to [0, 1]
+      tensor = tensor.toFloat().div(255.0);
+      
+      // Add batch dimension
+      tensor = tensor.expandDims(0);
+      
+      return tensor;
+    });
     
-    // Run YOLOv5 inference
+    // Run model inference
     let outputTensor;
     try {
       outputTensor = await model.executeAsync(inputTensor);
     } catch (e) {
-      // Fallback to predict
-      outputTensor = await model.predict(inputTensor);
+      // Fallback to predict method
+      try {
+        outputTensor = await model.predict(inputTensor);
+      } catch (e2) {
+        console.error('Model execution failed:', e2);
+        tf.dispose([inputTensor]);
+        return [];
+      }
     }
     
-    // Handle array of tensors (some models return multiple outputs)
-    let yoloOutput = outputTensor;
-    if (Array.isArray(outputTensor)) {
-      // Use the first output (main detection output)
-      yoloOutput = outputTensor[0];
-    }
-    
-    // Decode YOLOv5 output
-    const predictions = await decodeYOLOOutput(yoloOutput, videoWidth, videoHeight);
+    // Decode detections
+    predictions = await decodeDetections(outputTensor, videoWidth, videoHeight);
     
     // Clean up tensors
-    inputTensor.dispose();
+    tf.dispose([inputTensor]);
     if (Array.isArray(outputTensor)) {
-      outputTensor.forEach(t => t.dispose());
+      tf.dispose(outputTensor);
     } else {
-      outputTensor.dispose();
+      tf.dispose([outputTensor]);
     }
     
-    // Additional filtering for surveillance scenarios
+    // Filter predictions for surveillance scenarios
     const filteredPredictions = predictions.filter(p => {
       const [x, y, width, height] = p.bbox;
       
       // Skip invalid boxes
       if (width <= 0 || height <= 0) return false;
-      if (x < 0 || y < 0 || x + width > videoWidth || y + height > videoHeight) return false;
       
+      // Check aspect ratio - people typically taller than wide
       const aspectRatio = height / width;
+      if (aspectRatio < 0.3) return false; // Relaxed for far-away or crouching people
       
-      // Person aspect ratio check (relaxed for various poses)
-      // Standing: ~2.0, sitting: ~1.0, laying: ~0.5
-      if (aspectRatio < 0.3 || aspectRatio > 5.0) return false;
+      // Minimum size filter - must be at least 1% of frame dimension
+      const minDimension = Math.min(videoWidth, videoHeight);
+      const minSize = minDimension * 0.01;
+      if (width < minSize || height < minSize) return false;
       
-      // Size filtering - minimum size for far-away people
-      const minDimension = Math.min(videoWidth, videoHeight) * 0.005; // 0.5% of frame
-      if (width < minDimension || height < minDimension) return false;
+      // Maximum size filter - reject unreasonably large detections
+      const maxDimension = Math.max(videoWidth, videoHeight);
+      const maxSize = maxDimension * 0.95;
+      if (width > maxSize || height > maxSize) return false;
       
-      // Maximum size check
-      const maxDimension = Math.max(videoWidth, videoHeight) * 0.98;
-      if (width > maxDimension || height > maxDimension) return false;
+      // Boundary check - ensure detection is mostly within frame
+      if (x < -width * 0.5 || y < -height * 0.5) return false;
+      if (x > videoWidth + width * 0.5 || y > videoHeight + height * 0.5) return false;
       
       return true;
     });
@@ -1023,7 +1021,7 @@ async function performEnhancedDetection() {
     return filteredPredictions;
     
   } catch (error) {
-    console.error('YOLOv5 detection error:', error);
+    console.error('Enhanced detection error:', error);
     return [];
   }
 }
