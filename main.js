@@ -450,13 +450,17 @@ let detectionIntervalMs = 50;
 let lastDetectionTime = 0;
 let lastFrameTime = 0;
 
-// Temporal consistency for detections themselves
-// Require N consecutive detections before visualizing / counting,
-// and drop unstable tracks after a timeout.
+ // Temporal consistency for detections themselves
+ // Require N consecutive detections before visualizing / counting,
+ // and drop unstable tracks after a timeout.
 let minConsecutiveDetections = 1;
 let detectionStabilityTimeoutMs = 2000;
-let detectionFusionWindowMs = 1000;
 const detectionStability = new Map(); // id -> { count, lastSeen }
+
+// Temporal fusion window: how long (in ms) to keep using the last
+// known position of a disappeared detection to drive the tracker.
+// 0 disables fusion; higher values keep tracks alive across gaps.
+let detectionFusionWindowMs = 500;
 
 // UI-controlled sizing parameters
 let purpleSizeMultiplier = 25; // controls purple rectangle size
@@ -1006,8 +1010,8 @@ function drawCenters(predictions) {
 
   // Update temporal stability for detections themselves:
   // count how many consecutive detection frames each ID has been seen in.
+  const seenThisFrame = new Set();
   if (current.length > 0) {
-    const seenThisFrame = new Set();
     current.forEach((c) => {
       const existing = detectionStability.get(c.id) || { count: 0, lastSeen: 0 };
       existing.count += 1;
@@ -1035,27 +1039,32 @@ function drawCenters(predictions) {
     return state.count >= minConsecutiveDetections;
   });
 
-  // Fuse detections over time: keep IDs "alive" using recent history even
-  // when the underlying model temporarily misses them (occlusion, back-facing, etc.).
-  const fusedDetections = [...stableCurrent];
-  if (detectionFusionWindowMs > 0 && idRegions.size > 0) {
-    const stableIds = new Set(stableCurrent.map((c) => c.id));
-    idRegions.forEach((region, id) => {
-      if (stableIds.has(id)) return;
-      if (nowTime - region.lastSeen > detectionFusionWindowMs) return;
+  // Build a temporally fused set of centers for the tracker:
+  // use stable detections plus, optionally, recent ID regions for IDs
+  // that temporarily disappeared but are still within the fusion window.
+  const fusedForTracker = [...stableCurrent];
 
-      // Use the last known region center as a synthetic detection for this frame.
-      fusedDetections.push({
-        id,
+  if (detectionFusionWindowMs > 0) {
+    idRegions.forEach((region, id) => {
+      const state = detectionStability.get(id);
+      if (!state) return;
+      // Skip if we already have a real detection for this ID in this frame
+      if (seenThisFrame.has(id)) return;
+      // Only fuse if the last *real* detection is recent enough
+      if (nowTime - state.lastSeen > detectionFusionWindowMs) return;
+
+      fusedForTracker.push({
+        prediction: null,
         x: region.x,
-        y: region.y
+        y: region.y,
+        id
       });
     });
   }
 
-  // Feed fused detections into the physics-based dot tracker
+  // Feed fused, temporally consistent centers into the physics-based dot tracker
   dotTracker.updateTargetsFromCenters(
-    fusedDetections.map((c) => ({ id: c.id, x: c.x, y: c.y })),
+    fusedForTracker.map((c) => ({ id: c.id, x: c.x, y: c.y })),
     nowTime
   );
   dotTracker.step(deltaMs);
