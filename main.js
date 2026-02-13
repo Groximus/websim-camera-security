@@ -4,6 +4,10 @@ import * as cocoSsd from "@tensorflow-models/coco-ssd";
 const video = document.getElementById("video");
 const overlay = document.getElementById("overlay");
 const ctx = overlay.getContext("2d", { willReadFrequently: false });
+
+// Dedicated offscreen canvas used only for detection; resolution is dynamically scaled
+const detectionCanvas = document.createElement("canvas");
+const detectionCtx = detectionCanvas.getContext("2d", { willReadFrequently: true });
 const lineToolBtn = document.getElementById("line-tool-btn");
 const eraseToolBtn = document.getElementById("erase-tool-btn");
 const topButtons = document.getElementById("top-buttons");
@@ -258,9 +262,6 @@ let brightnessFactor = 1.15; // brightness enhancement factor
 let detectionIntervalMs = 50;
 let lastDetectionTime = 0;
 let lastFrameTime = 0;
-
-// Resolution scaling for detection (0.1 - 1.0)
-let resolutionScale = 0.5;
 
 // UI-controlled sizing parameters
 let purpleSizeMultiplier = 25; // controls purple rectangle size
@@ -670,7 +671,7 @@ function drawLinesIfAny() {
 }
 
 async function performEnhancedDetection() {
-  // Create temporary canvas for preprocessing at scaled resolution
+  // Create temporary canvas for preprocessing
   const tempCanvas = document.createElement("canvas");
   const tempCtx = tempCanvas.getContext("2d", { willReadFrequently: true });
 
@@ -679,15 +680,11 @@ async function performEnhancedDetection() {
 
   if (!videoWidth || !videoHeight) return [];
 
-  const scale = Math.max(0.1, Math.min(1, resolutionScale || 1));
-  const scaledWidth = Math.max(1, Math.round(videoWidth * scale));
-  const scaledHeight = Math.max(1, Math.round(videoHeight * scale));
+  tempCanvas.width = videoWidth;
+  tempCanvas.height = videoHeight;
 
-  tempCanvas.width = scaledWidth;
-  tempCanvas.height = scaledHeight;
-
-  // Draw current video frame scaled down
-  tempCtx.drawImage(video, 0, 0, scaledWidth, scaledHeight);
+  // Draw current video frame
+  tempCtx.drawImage(video, 0, 0, videoWidth, videoHeight);
 
   // Apply preprocessing for better far-distance detection
   const imageData = tempCtx.getImageData(0, 0, videoWidth, videoHeight);
@@ -715,19 +712,6 @@ async function performEnhancedDetection() {
 
   // Detect with enhanced image using configurable maxDetections
   const predictions = await model.detect(tempCanvas, maxDetections);
-
-  // Map prediction boxes back to original video resolution
-  const invScale = 1 / scale;
-  predictions.forEach((p) => {
-    if (!p.bbox || p.bbox.length < 4) return;
-    const [x, y, width, height] = p.bbox;
-    p.bbox = [
-      x * invScale,
-      y * invScale,
-      width * invScale,
-      height * invScale
-    ];
-  });
 
   // Filter for persons using configurable detectionThreshold
   const personPredictions = predictions.filter((p) => {
@@ -1142,7 +1126,6 @@ async function main() {
   const dotPersistenceInput = document.getElementById("dot-persistence");
   const dotHistoryLengthInput = document.getElementById("dot-history-length");
   const dotHistorySmoothingInput = document.getElementById("dot-history-smoothing");
-  const resolutionScaleInput = document.getElementById("resolution-scale");
   const resetCounterBtn = document.getElementById("reset-counter-btn");
   const deleteLinesBtn = document.getElementById("delete-lines-btn");
   const controlsEl = document.getElementById("controls");
@@ -1175,7 +1158,6 @@ async function main() {
   const dotPersistenceValueEl = document.getElementById("dot-persistence-value");
   const dotHistoryLengthValueEl = document.getElementById("dot-history-length-value");
   const dotHistorySmoothingValueEl = document.getElementById("dot-history-smoothing-value");
-  const resolutionScaleValueEl = document.getElementById("resolution-scale-value");
 
   if (purpleSizeInput) {
     const update = () => {
@@ -1326,20 +1308,6 @@ async function main() {
       detectionIntervalMs = Number.isFinite(val) ? val : detectionIntervalMs;
     };
     tickRateInput.addEventListener("input", () => {
-      update();
-    });
-    update();
-  }
-
-  if (resolutionScaleInput) {
-    const update = () => {
-      const raw = parseFloat(resolutionScaleInput.value);
-      const safe = Number.isFinite(raw) ? Math.max(0.1, Math.min(1, raw)) : resolutionScale;
-      resolutionScale = safe;
-      if (resolutionScaleValueEl)
-        resolutionScaleValueEl.textContent = safe.toFixed(2);
-    };
-    resolutionScaleInput.addEventListener("input", () => {
       update();
     });
     update();
