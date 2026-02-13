@@ -71,7 +71,7 @@ class DotTracker {
   setHistoryConfig(maxHistoryDetections, historyBlendFactor) {
     this.maxHistoryDetections = Math.max(0, Math.floor(maxHistoryDetections || 0));
     this.historyBlendFactor = Math.min(
-      1,
+      3,
       Math.max(0, Number.isFinite(historyBlendFactor) ? historyBlendFactor : this.historyBlendFactor)
     );
   }
@@ -239,8 +239,8 @@ class DotTracker {
  // Dot interpolation and persistence
 const dotTracker = new DotTracker();
 let dotPersistenceMs = 500; // how long to keep dots visible after last detection
-let dotHistoryLength = 5; // how many previous detections to use for smoothing
-let dotHistorySmoothing = 0.5; // strength of historical influence (0..1)
+let dotHistoryLength = 10; // how many previous detections to use for smoothing
+let dotHistorySmoothing = 1; // strength of historical influence (0..3)
 dotTracker.setHistoryConfig(dotHistoryLength, dotHistorySmoothing);
 
  // Durations & cooldown (global for all tools)
@@ -1338,7 +1338,7 @@ async function main() {
   if (dotHistorySmoothingInput) {
     const update = () => {
       const raw = parseFloat(dotHistorySmoothingInput.value);
-      const safeVal = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : dotHistorySmoothing;
+      const safeVal = Number.isFinite(raw) ? Math.max(0, Math.min(3, raw)) : dotHistorySmoothing;
       dotHistorySmoothing = safeVal;
       if (dotHistorySmoothingValueEl)
         dotHistorySmoothingValueEl.textContent = safeVal.toFixed(2);
