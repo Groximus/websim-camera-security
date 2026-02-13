@@ -9,8 +9,7 @@
     {
       "imports": {
         "@tensorflow/tfjs": "https://esm.sh/@tensorflow/tfjs@4.21.0",
-        "@tensorflow-models/coco-ssd": "https://esm.sh/@tensorflow-models/coco-ssd@2.2.3",
-        "hls.js": "https://esm.sh/hls.js@1.5.8"
+        "@tensorflow-models/coco-ssd": "https://esm.sh/@tensorflow-models/coco-ssd@2.2.3"
       }
     }
   </script>
@@ -19,6 +18,15 @@
   <div id="app">
     <div id="camera-container">
       <video id="video" autoplay playsinline muted></video>
+      <iframe
+        id="youtube-frame"
+        src="https://www.youtube.com/embed/JJpIxHmP6jo?si=qPVGF5Yntf97WlYn&autoplay=1&mute=1&playsinline=1"
+        title="YouTube live"
+        frameborder="0"
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+        referrerpolicy="strict-origin-when-cross-origin"
+        allowfullscreen
+      ></iframe>
       <canvas id="overlay"></canvas>
       <div id="top-buttons">
         <button id="line-tool-btn" type="button">Line tool 1</button>
@@ -83,12 +91,9 @@
         <button id="delete-line-tool-btn" type="button">Delete line tool</button>
       </div>
     </div>
-    <div id="source-controls">
-      <div class="source-label">Video Source</div>
-      <div class="source-buttons">
-        <button id="source-camera-btn" class="active" type="button">Device Camera</button>
-        <button id="source-youtube-btn" type="button">YouTube Live</button>
-      </div>
+    <div id="camera-controls">
+      <button id="device-camera-btn" type="button" class="active-source">Device camera</button>
+      <button id="youtube-live-btn" type="button">YouTube live</button>
     </div>
   </div>
   <script type="module" src="./main.js"></script>

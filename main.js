@@ -1,6 +1,5 @@
 import * as tf from "@tensorflow/tfjs";
 import * as cocoSsd from "@tensorflow-models/coco-ssd";
-import Hls from "hls.js";
 
 const video = document.getElementById("video");
 const overlay = document.getElementById("overlay");
@@ -11,13 +10,14 @@ const topButtons = document.getElementById("top-buttons");
 const counterContainerEl = document.getElementById("counter");
 const newLineToolBtn = document.getElementById("new-line-tool-btn");
 const deleteLineToolBtn = document.getElementById("delete-line-tool-btn");
-const sourceCameraBtn = document.getElementById("source-camera-btn");
-const sourceYoutubeBtn = document.getElementById("source-youtube-btn");
+const deviceCameraBtn = document.getElementById("device-camera-btn");
+const youtubeLiveBtn = document.getElementById("youtube-live-btn");
+const youtubeFrame = document.getElementById("youtube-frame");
 
 let model = null;
 let stream = null;
 let running = false;
-let hls = null;
+let currentSource = "camera"; // "camera" or "youtube"
 
  // Line tools and line placement
 const lineTools = []; // { id, color, crossings, personsOnLine, lastCountTimeById, lastCountInfoById }
@@ -55,24 +55,13 @@ let lineWidth = 12; // controls main line width
 let dotSizeMultiplier = 3.5; // controls dot radius scaling
 let detectionSquareMultiplier = 4; // controls blue "no count" square size
 
-async function enableCamera() {
-  // Cleanup HLS if active
-  if (hls) {
-    hls.destroy();
-    hls = null;
-  }
-  video.src = "";
-
+async function setupCamera() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     console.error("Camera not supported");
     return;
   }
 
   try {
-    if (stream) {
-      stream.getTracks().forEach(track => track.stop());
-    }
-    
     stream = await navigator.mediaDevices.getUserMedia({
       video: {
         facingMode: "environment",
@@ -83,8 +72,6 @@ async function enableCamera() {
     });
 
     video.srcObject = stream;
-    // video.play() is needed if autoplay doesn't trigger on stream switch
-    video.play().catch(e => console.log("Autoplay blocked", e));
 
     return new Promise((resolve) => {
       video.onloadedmetadata = () => {
@@ -94,198 +81,6 @@ async function enableCamera() {
     });
   } catch (err) {
     console.error("Error accessing camera:", err);
-  }
-}
-
-async function enableYouTube() {
-  // Stop camera stream if active
-  if (stream) {
-    stream.getTracks().forEach((track) => track.stop());
-    stream = null;
-  }
-  video.srcObject = null;
-
-  if (hls) {
-    hls.destroy();
-    hls = null;
-  }
-
-  const videoId = "JJpIxHmP6jo"; // Jackson Hole Town Square
-
-  // Loading UI
-  const loadingDiv = document.createElement("div");
-  Object.assign(loadingDiv.style, {
-    position: "absolute",
-    top: "50%",
-    left: "50%",
-    transform: "translate(-50%, -50%)",
-    color: "#fff",
-    background: "rgba(0,0,0,0.8)",
-    padding: "12px 24px",
-    borderRadius: "8px",
-    zIndex: "100",
-    pointerEvents: "none",
-    textAlign: "center",
-    backdropFilter: "blur(4px)"
-  });
-  loadingDiv.textContent = "Connecting to YouTube Live...";
-  document.getElementById("camera-container").appendChild(loadingDiv);
-
-  const updateStatus = (text) => {
-    if (loadingDiv) loadingDiv.textContent = text;
-  };
-
-  const abortController = new AbortController();
-  const cleanup = () => {
-    if (loadingDiv.parentNode) loadingDiv.parentNode.removeChild(loadingDiv);
-    abortController.abort();
-  };
-
-  // Expanded list of Piped instances
-  const pipedInstances = [
-    "https://pipedapi.kavin.rocks",
-    "https://api.piped.video",
-    "https://pipedapi.tokhmi.xyz",
-    "https://pipedapi.moomoo.me",
-    "https://pa.il.ax",
-    "https://pipedapi.adminforge.de",
-    "https://pipedapi.smnz.de",
-    "https://pipedapi.astartes.nl",
-    "https://pipedapi.ducks.party",
-    "https://pipedapi.r4fo.com",
-    "https://api-piped.mha.fi",
-    "https://pipedapi.lunar.icu",
-    "https://pipedapi.osc-fr1.scalingo.io",
-    "https://pipedapi.us.projectsegfau.lt",
-    "https://pipedapi.in.projectsegfau.lt",
-    "https://sh.itjust.works"
-  ];
-
-  let hlsUrl = null;
-
-  try {
-    updateStatus("Searching for active proxy...");
-
-    const tryBatch = async (urls) => {
-      const promises = urls.map(async (url) => {
-        const timeout = 6000;
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), timeout);
-        
-        // Manual abort linking
-        const onMainAbort = () => controller.abort();
-        abortController.signal.addEventListener('abort', onMainAbort);
-
-        try {
-          const res = await fetch(`${url}/streams/${videoId}`, { signal: controller.signal });
-          clearTimeout(timeoutId);
-          if (!res.ok) throw new Error("Status " + res.status);
-          const data = await res.json();
-          if (data.hls) return data.hls;
-          throw new Error("No HLS");
-        } catch (e) {
-          throw e;
-        } finally {
-          clearTimeout(timeoutId);
-          abortController.signal.removeEventListener('abort', onMainAbort);
-        }
-      });
-
-      try {
-        return await Promise.any(promises);
-      } catch (e) {
-        return null;
-      }
-    };
-
-    // Parallel batches
-    for (let i = 0; i < pipedInstances.length; i += 4) {
-      if (!sourceYoutubeBtn.classList.contains("active")) {
-        cleanup();
-        return;
-      }
-      const batch = pipedInstances.slice(i, i + 4);
-      updateStatus(`Connecting... (Attempt ${Math.floor(i/4) + 1})`);
-      hlsUrl = await tryBatch(batch);
-      if (hlsUrl) break;
-    }
-  } catch (err) {
-    console.warn("Proxy search error", err);
-  }
-
-  if (!sourceYoutubeBtn.classList.contains("active")) {
-    cleanup();
-    return;
-  }
-
-  if (!hlsUrl) {
-    updateStatus("Connection failed. Returning to camera.");
-    setTimeout(() => {
-      cleanup();
-      alert("Could not connect to YouTube stream (All proxies busy). Try again later.");
-      sourceCameraBtn.click();
-    }, 1000);
-    return;
-  }
-
-  cleanup();
-
-  try {
-    if (Hls.isSupported()) {
-      hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: true,
-        backBufferLength: 90
-      });
-      hls.loadSource(hlsUrl);
-      hls.attachMedia(video);
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        video.play().catch(e => console.log("Autoplay blocked", e));
-        resizeCanvas();
-      });
-      hls.on(Hls.Events.ERROR, (event, data) => {
-        if (data.fatal) {
-          switch (data.type) {
-            case Hls.ErrorTypes.NETWORK_ERROR:
-              hls.startLoad();
-              break;
-            case Hls.ErrorTypes.MEDIA_ERROR:
-              hls.recoverMediaError();
-              break;
-            default:
-              hls.destroy();
-              break;
-          }
-        }
-      });
-    } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
-      video.src = hlsUrl;
-      video.addEventListener("loadedmetadata", () => {
-        video.play();
-        resizeCanvas();
-      });
-    }
-  } catch (err) {
-    console.error("HLS error", err);
-    alert("Error initializing video player.");
-  }
-}
-
-function setupSourceControl() {
-  if (sourceCameraBtn && sourceYoutubeBtn) {
-    sourceCameraBtn.addEventListener("click", () => {
-      if (sourceCameraBtn.classList.contains("active")) return;
-      sourceCameraBtn.classList.add("active");
-      sourceYoutubeBtn.classList.remove("active");
-      enableCamera();
-    });
-
-    sourceYoutubeBtn.addEventListener("click", () => {
-      if (sourceYoutubeBtn.classList.contains("active")) return;
-      sourceYoutubeBtn.classList.add("active");
-      sourceCameraBtn.classList.remove("active");
-      enableYouTube();
-    });
   }
 }
 
@@ -525,6 +320,46 @@ window.addEventListener("resize", () => {
 
 async function loadModel() {
   model = await cocoSsd.load({ base: "lite_mobilenet_v2" });
+}
+
+function setSource(source) {
+  currentSource = source;
+
+  if (deviceCameraBtn && youtubeLiveBtn) {
+    if (source === "camera") {
+      deviceCameraBtn.classList.add("active-source");
+      youtubeLiveBtn.classList.remove("active-source");
+    } else {
+      youtubeLiveBtn.classList.add("active-source");
+      deviceCameraBtn.classList.remove("active-source");
+    }
+  }
+
+  if (source === "camera") {
+    if (video) video.style.display = "block";
+    if (overlay) overlay.style.display = "block";
+    if (youtubeFrame) youtubeFrame.style.display = "none";
+
+    // Resume camera if it was stopped
+    if (!stream) {
+      setupCamera().catch((e) => console.error(e));
+    }
+  } else if (source === "youtube") {
+    if (video) video.style.display = "none";
+    if (overlay) overlay.style.display = "block";
+    if (youtubeFrame) youtubeFrame.style.display = "block";
+
+    // Pause camera stream to save resources
+    if (stream) {
+      stream.getTracks().forEach((track) => track.stop());
+      stream = null;
+    }
+
+    // Clear overlay drawing since we cannot process YouTube pixels
+    if (overlay && ctx) {
+      ctx.clearRect(0, 0, overlay.width, overlay.height);
+    }
+  }
 }
 
 function pointToSegmentDistance(px, py, x1, y1, x2, y2) {
@@ -843,7 +678,7 @@ function drawCenters(predictions) {
 }
 
 async function detectFrame() {
-  if (!running || !model || video.readyState < 2) {
+  if (!running || !model || video.readyState < 2 || currentSource !== "camera") {
     requestAnimationFrame(detectFrame);
     return;
   }
@@ -926,11 +761,9 @@ function setupLineToolManagement() {
 }
 
 async function main() {
+  await setupCamera();
   await tf.ready();
   await loadModel();
-
-  setupSourceControl();
-  await enableCamera(); // Default to camera
 
   setupLineToolManagement();
   setupLineTool();
@@ -1066,6 +899,23 @@ async function main() {
     });
   }
 
+  // Camera source controls
+  if (deviceCameraBtn) {
+    deviceCameraBtn.addEventListener("click", () => {
+      if (currentSource !== "camera") {
+        setSource("camera");
+      }
+    });
+  }
+  if (youtubeLiveBtn) {
+    youtubeLiveBtn.addEventListener("click", () => {
+      if (currentSource !== "youtube") {
+        setSource("youtube");
+      }
+    });
+  }
+
+  setSource("camera");
   running = true;
   detectFrame();
 }
