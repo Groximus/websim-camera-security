@@ -434,6 +434,12 @@ let dotHistoryLength = 10; // how many previous detections to use for smoothing
 let dotHistorySmoothing = 1; // strength of historical influence (0..3)
 dotTracker.setHistoryConfig(dotHistoryLength, dotHistorySmoothing);
 
+// Temporal detection fusion/tracking
+// id -> { consecutive: number, lastSeenTime: number, active: boolean }
+const detectionTracks = new Map();
+let minConsecutiveDetections = 3; // frames required before a track is considered active
+let fusionWindowMs = 1000; // how long a track stays alive without new detections
+
  // Durations & cooldown (global for all tools)
 let detectionDurationMs = 3000; // ms the blue "no count" square stays active
 let purpleRegionDurationMs = 5000; // ms the purple ID region stays after last seen
@@ -996,11 +1002,49 @@ function drawCenters(predictions) {
     c.id = bestId;
   });
 
-  // Feed detections into the physics-based dot tracker
-  dotTracker.updateTargetsFromCenters(
-    current.map((c) => ({ id: c.id, x: c.x, y: c.y })),
-    nowTime
-  );
+  // Update temporal detection tracks (consecutive-frame counting and fusion)
+  current.forEach((c) => {
+    let track = detectionTracks.get(c.id);
+    if (!track) {
+      track = { consecutive: 0, lastSeenTime: nowTime, active: false };
+      detectionTracks.set(c.id, track);
+    }
+    const timeSinceLast = nowTime - track.lastSeenTime;
+    // If the track was seen recently (within ~2 detection intervals), continue the streak.
+    // Otherwise, restart the consecutive count.
+    if (timeSinceLast <= detectionIntervalMs * 2) {
+      track.consecutive += 1;
+    } else {
+      track.consecutive = 1;
+    }
+    track.lastSeenTime = nowTime;
+
+    if (track.consecutive >= minConsecutiveDetections) {
+      track.active = true;
+    }
+  });
+
+  // Deactivate / prune tracks that have been missing longer than the fusion window
+  detectionTracks.forEach((track, id) => {
+    const timeSinceLast = nowTime - track.lastSeenTime;
+    if (fusionWindowMs > 0 && timeSinceLast > fusionWindowMs) {
+      detectionTracks.delete(id);
+      // DotTracker and ID regions are cleaned up separately via their own persistence logic
+    } else if (fusionWindowMs === 0 && !current.some((c) => c.id === id)) {
+      // If fusion is disabled (0 ms window), drop tracks as soon as they miss one detection frame
+      detectionTracks.delete(id);
+    }
+  });
+
+  // Only feed confirmed (temporally stable) detections into the physics-based dot tracker
+  const confirmedCenters = current
+    .filter((c) => {
+      const track = detectionTracks.get(c.id);
+      return track && track.active;
+    })
+    .map((c) => ({ id: c.id, x: c.x, y: c.y }));
+
+  dotTracker.updateTargetsFromCenters(confirmedCenters, nowTime);
   dotTracker.step(deltaMs);
 
   // Prepare new regions for this frame
@@ -1313,6 +1357,8 @@ async function main() {
   const dotPersistenceInput = document.getElementById("dot-persistence");
   const dotHistoryLengthInput = document.getElementById("dot-history-length");
   const dotHistorySmoothingInput = document.getElementById("dot-history-smoothing");
+  const minConsecutiveDetectionsInput = document.getElementById("min-consecutive-detections");
+  const fusionWindowInput = document.getElementById("fusion-window");
   const resetCounterBtn = document.getElementById("reset-counter-btn");
   const deleteLinesBtn = document.getElementById("delete-lines-btn");
   const controlsEl = document.getElementById("controls");
@@ -1345,6 +1391,8 @@ async function main() {
   const dotPersistenceValueEl = document.getElementById("dot-persistence-value");
   const dotHistoryLengthValueEl = document.getElementById("dot-history-length-value");
   const dotHistorySmoothingValueEl = document.getElementById("dot-history-smoothing-value");
+  const minConsecutiveDetectionsValueEl = document.getElementById("min-consecutive-detections-value");
+  const fusionWindowValueEl = document.getElementById("fusion-window-value");
 
   if (purpleSizeInput) {
     const update = () => {
@@ -1536,6 +1584,39 @@ async function main() {
       dotTracker.setHistoryConfig(dotHistoryLength, dotHistorySmoothing);
     };
     dotHistorySmoothingInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (minConsecutiveDetectionsInput) {
+    const update = () => {
+      const val = parseInt(minConsecutiveDetectionsInput.value, 10);
+      const safeVal = Number.isFinite(val) ? Math.max(1, Math.min(10, val)) : minConsecutiveDetections;
+      minConsecutiveDetections = safeVal;
+      if (minConsecutiveDetectionsValueEl)
+        minConsecutiveDetectionsValueEl.textContent = `${safeVal}`;
+      // Reset detection streaks when configuration changes to avoid mixing regimes
+      detectionTracks.forEach((track) => {
+        track.consecutive = 0;
+        track.active = false;
+      });
+    };
+    minConsecutiveDetectionsInput.addEventListener("input", () => {
+      update();
+    });
+    update();
+  }
+
+  if (fusionWindowInput) {
+    const update = () => {
+      const val = parseInt(fusionWindowInput.value, 10);
+      const safeVal = Number.isFinite(val) ? Math.max(0, Math.min(5000, val)) : fusionWindowMs;
+      fusionWindowMs = safeVal;
+      if (fusionWindowValueEl)
+        fusionWindowValueEl.textContent = `${safeVal}`;
+    };
+    fusionWindowInput.addEventListener("input", () => {
       update();
     });
     update();
