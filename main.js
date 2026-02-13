@@ -107,41 +107,103 @@ async function enableYouTube() {
 
   if (hls) {
     hls.destroy();
+    hls = null;
   }
 
-  // Piped API to get HLS manifest for the YouTube ID
   // Jackson Hole Town Square ID: JJpIxHmP6jo
   const videoId = "JJpIxHmP6jo";
-  const apiUrl = `https://pipedapi.kavin.rocks/streams/${videoId}`;
+  
+  // List of Piped instances to try in order
+  const pipedInstances = [
+    "https://api.piped.video",
+    "https://pipedapi.kavin.rocks",
+    "https://pipedapi.tokhmi.xyz",
+    "https://pipedapi.moomoo.me",
+    "https://pa.il.ax"
+  ];
 
-  try {
-    const res = await fetch(apiUrl);
-    const data = await res.json();
-    
-    if (!data.hls) {
-      alert("Could not retrieve live stream. Please try again later.");
+  let hlsUrl = null;
+
+  // Visual feedback for loading
+  const originalOpacity = overlay.style.opacity;
+  overlay.style.opacity = "0.5";
+
+  for (const instance of pipedInstances) {
+    // If user switched away during fetch, stop
+    if (!sourceYoutubeBtn.classList.contains("active")) {
+      overlay.style.opacity = originalOpacity || "";
       return;
     }
 
+    try {
+      console.log(`Trying Piped instance: ${instance}`);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 6000); 
+      
+      const res = await fetch(`${instance}/streams/${videoId}`, {
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+      
+      if (!res.ok) throw new Error(`Status ${res.status}`);
+      const data = await res.json();
+      
+      if (data.hls) {
+        hlsUrl = data.hls;
+        console.log(`Success with ${instance}`);
+        break;
+      }
+    } catch (err) {
+      console.warn(`Failed to fetch from ${instance}:`, err);
+    }
+  }
+
+  overlay.style.opacity = originalOpacity || "";
+
+  // Check again if user switched away
+  if (!sourceYoutubeBtn.classList.contains("active")) return;
+
+  if (!hlsUrl) {
+    alert("Could not retrieve live stream from any known proxy. YouTube might be blocking requests. Please try again later.");
+    return;
+  }
+
+  try {
     if (Hls.isSupported()) {
       hls = new Hls();
-      hls.loadSource(data.hls);
+      hls.loadSource(hlsUrl);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, function() {
         video.play().catch(e => console.log("Autoplay blocked", e));
         resizeCanvas();
       });
+      hls.on(Hls.Events.ERROR, function (event, data) {
+        if (data.fatal) {
+          console.error("HLS Fatal Error", data);
+          switch (data.type) {
+            case Hls.ErrorTypes.NETWORK_ERROR:
+              hls.startLoad();
+              break;
+            case Hls.ErrorTypes.MEDIA_ERROR:
+              hls.recoverMediaError();
+              break;
+            default:
+              hls.destroy();
+              break;
+          }
+        }
+      });
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
       // Native HLS support (Safari)
-      video.src = data.hls;
+      video.src = hlsUrl;
       video.addEventListener('loadedmetadata', function() {
         video.play();
         resizeCanvas();
       });
     }
   } catch (err) {
-    console.error("Error fetching YouTube stream:", err);
-    alert("Error connecting to YouTube Live stream proxy.");
+    console.error("Error setting up HLS:", err);
+    alert("Error playing video stream.");
   }
 }
 
