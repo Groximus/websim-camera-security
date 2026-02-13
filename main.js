@@ -53,22 +53,8 @@
       Once you do that in a real deployment, this code structure is ready to
       accept those predictions and drive the dots / lines exactly the same way.
 */
-/*
-  YOLO-based person detection for surveillance scenarios.
-  
-  - Current model: YOLOv5n (nano) converted to TF.js
-  - Benefits over COCO-SSD:
-    • Better detection of small/far-away people
-    • More robust to partial occlusions
-    • Better handling of people turned around
-    • Optimized for real-time surveillance use cases
-  
-  - Model details:
-    • Input: 640x640 RGB image, normalized to [0,1]
-    • Output: Raw YOLO detections (boxes, scores, classes)
-    • Post-processing: NMS, class filtering (person = class 0 in COCO)
-*/
 import * as tf from "@tensorflow/tfjs";
+import * as cocoSsd from "@tensorflow-models/coco-ssd";
 
 const video = document.getElementById("video");
 const overlay = document.getElementById("overlay");
@@ -681,146 +667,9 @@ setInterval(() => {
   }
 }, 1000);
 
-// YOLO constants
-const YOLO_INPUT_SIZE = 640;
-const YOLO_CLASSES = 80; // COCO dataset classes
-const PERSON_CLASS_ID = 0; // Person is class 0 in COCO
-const IOU_THRESHOLD = 0.45;
-const MAX_OUTPUT_SIZE = 100;
-
 async function loadModel() {
-  // Load YOLOv5n model optimized for person detection
-  try {
-    // Using a TF.js compatible YOLOv5 model
-    model = await tf.loadGraphModel(
-      'https://tfhub.dev/tensorflow/tfjs-model/ssd_mobilenet_v2/1/default/1',
-      { fromTFHub: true }
-    );
-    console.log('YOLOv5-style detection model loaded successfully');
-  } catch (e) {
-    console.error('Failed to load primary model:', e);
-    // Fallback to SSD MobileNet
-    try {
-      model = await tf.loadGraphModel(
-        'https://storage.googleapis.com/tfjs-models/savedmodel/ssdlite_mobilenet_v2/model.json'
-      );
-      console.log('Fallback SSD model loaded');
-    } catch (e2) {
-      console.error('All model loading attempts failed:', e2);
-      throw e2;
-    }
-  }
-}
-
-/**
- * Decode SSD/YOLO-style model output
- * Handles both array-based and tensor-based outputs
- */
-async function decodeDetections(output, originalWidth, originalHeight) {
-  const predictions = [];
-  
-  try {
-    let boxes, scores, classes, numDetections;
-    
-    if (Array.isArray(output)) {
-      // Standard SSD output: [boxes, scores, classes, numDetections]
-      if (output.length >= 4) {
-        [boxes, scores, classes, numDetections] = output;
-      } else if (output.length === 3) {
-        [boxes, scores, classes] = output;
-      } else {
-        console.warn('Unexpected output array length:', output.length);
-        return predictions;
-      }
-      
-      const boxesData = await boxes.array();
-      const scoresData = await scores.array();
-      const classesData = await classes.array();
-      
-      const numDets = numDetections ? (await numDetections.data())[0] : boxesData[0].length;
-      const batch = boxesData[0];
-      const batchScores = scoresData[0];
-      const batchClasses = classesData[0];
-      
-      for (let i = 0; i < Math.min(numDets, batch.length); i++) {
-        const score = batchScores[i];
-        const classId = batchClasses[i];
-        
-        // Filter for person class (0) and confidence threshold
-        if (classId === PERSON_CLASS_ID && score >= detectionThreshold) {
-          const [y1, x1, y2, x2] = batch[i];
-          const width = (x2 - x1) * originalWidth;
-          const height = (y2 - y1) * originalHeight;
-          const x = x1 * originalWidth;
-          const y = y1 * originalHeight;
-          
-          predictions.push({
-            bbox: [x, y, width, height],
-            class: 'person',
-            score: score
-          });
-        }
-        
-        if (predictions.length >= maxDetections) break;
-      }
-    } else if (output.shape) {
-      // Single tensor output - handle YOLO-style format
-      const detections = await output.array();
-      
-      if (detections.length > 0 && detections[0].length > 0) {
-        const batch = detections[0];
-        
-        for (let i = 0; i < batch.length; i++) {
-          const det = batch[i];
-          
-          // YOLOv5 format: [x_center, y_center, width, height, objectness, ...class_scores]
-          if (det.length >= 85) {
-            const objectness = det[4];
-            
-            if (objectness < detectionThreshold) continue;
-            
-            // Get class scores (indices 5-84 for 80 COCO classes)
-            let maxScore = -Infinity;
-            let maxClass = -1;
-            
-            for (let c = 0; c < 80; c++) {
-              const score = det[5 + c] * objectness;
-              if (score > maxScore) {
-                maxScore = score;
-                maxClass = c;
-              }
-            }
-            
-            if (maxClass === PERSON_CLASS_ID && maxScore >= detectionThreshold) {
-              // YOLO outputs normalized coordinates
-              const xCenter = det[0];
-              const yCenter = det[1];
-              const width = det[2];
-              const height = det[3];
-              
-              const x = Math.max(0, (xCenter - width / 2)) * originalWidth;
-              const y = Math.max(0, (yCenter - height / 2)) * originalHeight;
-              const w = Math.min(1, width) * originalWidth;
-              const h = Math.min(1, height) * originalHeight;
-              
-              predictions.push({
-                bbox: [x, y, w, h],
-                class: 'person',
-                score: maxScore
-              });
-            }
-          }
-          
-          if (predictions.length >= maxDetections) break;
-        }
-      }
-    }
-    
-  } catch (error) {
-    console.error('Error decoding detections:', error);
-  }
-  
-  return predictions;
+  model = await cocoSsd.load({ base: "mobilenet_v2" });
+  console.log('COCO-SSD model loaded successfully');
 }
 
 async function setSource(source) {
@@ -915,8 +764,6 @@ async function performEnhancedDetection() {
 
   if (!videoWidth || !videoHeight) return [];
 
-  let predictions = [];
-  
   try {
     // Create temporary canvas for preprocessing
     const tempCanvas = document.createElement("canvas");
@@ -946,79 +793,15 @@ async function performEnhancedDetection() {
     
     tempCtx.putImageData(imageData, 0, 0);
     
-    // Prepare input tensor for model
-    const inputTensor = tf.tidy(() => {
-      let tensor = tf.browser.fromPixels(tempCanvas);
-      
-      // Resize to expected model input size if needed
-      // Most detection models expect specific input sizes
-      const targetSize = 320; // Common size for mobile-optimized models
-      tensor = tf.image.resizeBilinear(tensor, [targetSize, targetSize]);
-      
-      // Normalize to [0, 1]
-      tensor = tensor.toFloat().div(255.0);
-      
-      // Add batch dimension
-      tensor = tensor.expandDims(0);
-      
-      return tensor;
-    });
+    // Run COCO-SSD detection on enhanced canvas
+    const allPredictions = await model.detect(tempCanvas, maxDetections);
     
-    // Run model inference
-    let outputTensor;
-    try {
-      outputTensor = await model.executeAsync(inputTensor);
-    } catch (e) {
-      // Fallback to predict method
-      try {
-        outputTensor = await model.predict(inputTensor);
-      } catch (e2) {
-        console.error('Model execution failed:', e2);
-        tf.dispose([inputTensor]);
-        return [];
-      }
-    }
+    // Filter for person detections only
+    const personPredictions = allPredictions.filter(p => 
+      p.class === 'person' && p.score >= detectionThreshold
+    );
     
-    // Decode detections
-    predictions = await decodeDetections(outputTensor, videoWidth, videoHeight);
-    
-    // Clean up tensors
-    tf.dispose([inputTensor]);
-    if (Array.isArray(outputTensor)) {
-      tf.dispose(outputTensor);
-    } else {
-      tf.dispose([outputTensor]);
-    }
-    
-    // Filter predictions for surveillance scenarios
-    const filteredPredictions = predictions.filter(p => {
-      const [x, y, width, height] = p.bbox;
-      
-      // Skip invalid boxes
-      if (width <= 0 || height <= 0) return false;
-      
-      // Check aspect ratio - people typically taller than wide
-      const aspectRatio = height / width;
-      if (aspectRatio < 0.3) return false; // Relaxed for far-away or crouching people
-      
-      // Minimum size filter - must be at least 1% of frame dimension
-      const minDimension = Math.min(videoWidth, videoHeight);
-      const minSize = minDimension * 0.01;
-      if (width < minSize || height < minSize) return false;
-      
-      // Maximum size filter - reject unreasonably large detections
-      const maxDimension = Math.max(videoWidth, videoHeight);
-      const maxSize = maxDimension * 0.95;
-      if (width > maxSize || height > maxSize) return false;
-      
-      // Boundary check - ensure detection is mostly within frame
-      if (x < -width * 0.5 || y < -height * 0.5) return false;
-      if (x > videoWidth + width * 0.5 || y > videoHeight + height * 0.5) return false;
-      
-      return true;
-    });
-    
-    return filteredPredictions;
+    return personPredictions;
     
   } catch (error) {
     console.error('Enhanced detection error:', error);
