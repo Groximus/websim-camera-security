@@ -384,18 +384,18 @@
         <input id="dot-history-smoothing" type="range" min="0" max="3" step="0.05" value="1">
       </div>
       <div class="control-group">
+        <label for="direction-history-length">
+          Direction history length
+          <span id="direction-history-length-value" class="slider-value"></span>
+        </label>
+        <input id="direction-history-length" type="range" min="0" max="20" step="1" value="20">
+      </div>
+      <div class="control-group">
         <label for="rotation">
           Rotation (degrees)
           <span id="rotation-value" class="slider-value"></span>
         </label>
         <input id="rotation" type="range" min="0" max="720" step="1" value="0">
-      </div>
-      <div class="control-group">
-        <label for="arrow-history">
-          Movement history for arrow
-          <span id="arrow-history-value" class="slider-value"></span>
-        </label>
-        <input id="arrow-history" type="range" min="0" max="50" step="1" value="20">
       </div>
       <div class="control-buttons">
         <button id="reset-counter-btn" type="button">Reset counter</button>
@@ -655,8 +655,8 @@
   let dotPersistenceMs = 2000; // how long to keep dots visible after last detection
   let dotHistoryLength = 10; // how many previous detections to use for smoothing
   let dotHistorySmoothing = 1; // strength of historical influence (0..3)
+  let directionHistoryLength = 20; // how many recent updates to use for direction arrow
   let rotationDegrees = 0; // rotation angle for squares in degrees
-  let arrowHistoryLength = 20; // how many positions to average for movement direction
   dotTracker.setHistoryConfig(dotHistoryLength, dotHistorySmoothing);
 
    // Durations & cooldown (global for all tools)
@@ -1338,6 +1338,55 @@
       
       ctx.restore();
 
+      // Draw movement direction arrow based on recent history
+      if (directionHistoryLength > 0 && dotTracker.history) {
+        const historyArr = dotTracker.history.get(id);
+        if (historyArr && historyArr.length > 1) {
+          const useCount = Math.min(directionHistoryLength, historyArr.length);
+          const first = historyArr[historyArr.length - useCount];
+          const last = historyArr[historyArr.length - 1];
+          const dx = last.x - first.x;
+          const dy = last.y - first.y;
+          const len = Math.hypot(dx, dy);
+
+          if (len > 1e-2) {
+            const nx = dx / len;
+            const ny = dy / len;
+            const arrowLength = radius * 3;
+            const endX = centerX + nx * arrowLength;
+            const endY = centerY + ny * arrowLength;
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.lineWidth = 2 * dpr;
+            ctx.strokeStyle = "rgba(0, 255, 160, 0.9)";
+            ctx.moveTo(centerX, centerY);
+            ctx.lineTo(endX, endY);
+            ctx.stroke();
+
+            // Arrowhead
+            const headLength = radius * 1.2;
+            const angle = Math.atan2(ny, nx);
+            const leftX =
+              endX - headLength * Math.cos(angle - Math.PI / 6);
+            const leftY =
+              endY - headLength * Math.sin(angle - Math.PI / 6);
+            const rightX =
+              endX - headLength * Math.cos(angle + Math.PI / 6);
+            const rightY =
+              endY - headLength * Math.sin(angle + Math.PI / 6);
+
+            ctx.beginPath();
+            ctx.moveTo(endX, endY);
+            ctx.lineTo(leftX, leftY);
+            ctx.moveTo(endX, endY);
+            ctx.lineTo(rightX, rightY);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+
       // Determine which tools this person is near a line for
       const nearToolIds = new Set();
       if (lineSegments && lineSegments.length > 0) {
@@ -1413,43 +1462,6 @@
       ctx.lineWidth = 2 * dpr;
       ctx.strokeStyle = "rgba(0, 255, 120, 0.9)";
       ctx.stroke();
-
-      // Draw movement direction arrow
-      const direction = dotTracker.getMovementDirection(id, arrowHistoryLength);
-      if (direction) {
-        const arrowLength = radius * 3;
-        const arrowHeadSize = radius * 0.8;
-        const endX = centerX + direction.dx * arrowLength;
-        const endY = centerY + direction.dy * arrowLength;
-
-        // Arrow shaft
-        ctx.beginPath();
-        ctx.moveTo(centerX, centerY);
-        ctx.lineTo(endX, endY);
-        ctx.lineWidth = 2 * dpr;
-        ctx.strokeStyle = "rgba(255, 200, 0, 0.9)";
-        ctx.stroke();
-
-        // Arrow head
-        const angle = Math.atan2(direction.dy, direction.dx);
-        const headAngle1 = angle + Math.PI * 0.75;
-        const headAngle2 = angle - Math.PI * 0.75;
-
-        ctx.beginPath();
-        ctx.moveTo(endX, endY);
-        ctx.lineTo(
-          endX + Math.cos(headAngle1) * arrowHeadSize,
-          endY + Math.sin(headAngle1) * arrowHeadSize
-        );
-        ctx.moveTo(endX, endY);
-        ctx.lineTo(
-          endX + Math.cos(headAngle2) * arrowHeadSize,
-          endY + Math.sin(headAngle2) * arrowHeadSize
-        );
-        ctx.lineWidth = 2 * dpr;
-        ctx.strokeStyle = "rgba(255, 200, 0, 0.9)";
-        ctx.stroke();
-      }
 
       // ID label
       const label = `ID: ${id}`;
@@ -1634,8 +1646,8 @@
     const dotPersistenceInput = document.getElementById("dot-persistence");
     const dotHistoryLengthInput = document.getElementById("dot-history-length");
     const dotHistorySmoothingInput = document.getElementById("dot-history-smoothing");
+    const directionHistoryLengthInput = document.getElementById("direction-history-length");
     const rotationInput = document.getElementById("rotation");
-    const arrowHistoryInput = document.getElementById("arrow-history");
     const resetCounterBtn = document.getElementById("reset-counter-btn");
     const deleteLinesBtn = document.getElementById("delete-lines-btn");
     const deleteDotsBtn = document.getElementById("delete-dots-btn");
@@ -1669,8 +1681,8 @@
     const dotPersistenceValueEl = document.getElementById("dot-persistence-value");
     const dotHistoryLengthValueEl = document.getElementById("dot-history-length-value");
     const dotHistorySmoothingValueEl = document.getElementById("dot-history-smoothing-value");
+    const directionHistoryLengthValueEl = document.getElementById("direction-history-length-value");
     const rotationValueEl = document.getElementById("rotation-value");
-    const arrowHistoryValueEl = document.getElementById("arrow-history-value");
 
     if (purpleSizeInput) {
       const update = () => {
@@ -1867,6 +1879,23 @@
       update();
     }
 
+    if (directionHistoryLengthInput) {
+      const update = () => {
+        const val = parseInt(directionHistoryLengthInput.value, 10);
+        const safeVal = Number.isFinite(val)
+          ? Math.max(0, Math.min(20, val))
+          : directionHistoryLength;
+        directionHistoryLength = safeVal;
+        if (directionHistoryLengthValueEl) {
+          directionHistoryLengthValueEl.textContent = `${safeVal}`;
+        }
+      };
+      directionHistoryLengthInput.addEventListener("input", () => {
+        update();
+      });
+      update();
+    }
+
     if (rotationInput) {
       const update = () => {
         const val = parseInt(rotationInput.value, 10);
@@ -1874,19 +1903,6 @@
         if (rotationValueEl) rotationValueEl.textContent = `${rotationDegrees}°`;
       };
       rotationInput.addEventListener("input", () => {
-        update();
-      });
-      update();
-    }
-
-    if (arrowHistoryInput) {
-      const update = () => {
-        const val = parseInt(arrowHistoryInput.value, 10);
-        const safeVal = Number.isFinite(val) ? Math.max(0, Math.min(50, val)) : arrowHistoryLength;
-        arrowHistoryLength = safeVal;
-        if (arrowHistoryValueEl) arrowHistoryValueEl.textContent = `${safeVal}`;
-      };
-      arrowHistoryInput.addEventListener("input", () => {
         update();
       });
       update();
