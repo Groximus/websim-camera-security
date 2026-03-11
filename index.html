@@ -1188,7 +1188,6 @@
         ctx.stroke();
 
         // Draw direction arrow for this line from its center, 90° to the line
-        const tool = lineTools.find((t) => t.id === toolId);
         if (tool) {
           const cx = (p1.x + p2.x) / 2;
           const cy = (p1.y + p2.y) / 2;
