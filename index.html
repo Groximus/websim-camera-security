@@ -390,6 +390,13 @@
         </label>
         <input id="rotation" type="range" min="0" max="720" step="1" value="0">
       </div>
+      <div class="control-group">
+        <label for="arrow-history">
+          Movement history for arrow
+          <span id="arrow-history-value" class="slider-value"></span>
+        </label>
+        <input id="arrow-history" type="range" min="0" max="50" step="1" value="20">
+      </div>
       <div class="control-buttons">
         <button id="reset-counter-btn" type="button">Reset counter</button>
         <button id="delete-lines-btn" type="button">Delete line</button>
@@ -649,6 +656,7 @@
   let dotHistoryLength = 10; // how many previous detections to use for smoothing
   let dotHistorySmoothing = 1; // strength of historical influence (0..3)
   let rotationDegrees = 0; // rotation angle for squares in degrees
+  let arrowHistoryLength = 20; // how many positions to average for movement direction
   dotTracker.setHistoryConfig(dotHistoryLength, dotHistorySmoothing);
 
    // Durations & cooldown (global for all tools)
@@ -1406,6 +1414,43 @@
       ctx.strokeStyle = "rgba(0, 255, 120, 0.9)";
       ctx.stroke();
 
+      // Draw movement direction arrow
+      const direction = dotTracker.getMovementDirection(id, arrowHistoryLength);
+      if (direction) {
+        const arrowLength = radius * 3;
+        const arrowHeadSize = radius * 0.8;
+        const endX = centerX + direction.dx * arrowLength;
+        const endY = centerY + direction.dy * arrowLength;
+
+        // Arrow shaft
+        ctx.beginPath();
+        ctx.moveTo(centerX, centerY);
+        ctx.lineTo(endX, endY);
+        ctx.lineWidth = 2 * dpr;
+        ctx.strokeStyle = "rgba(255, 200, 0, 0.9)";
+        ctx.stroke();
+
+        // Arrow head
+        const angle = Math.atan2(direction.dy, direction.dx);
+        const headAngle1 = angle + Math.PI * 0.75;
+        const headAngle2 = angle - Math.PI * 0.75;
+
+        ctx.beginPath();
+        ctx.moveTo(endX, endY);
+        ctx.lineTo(
+          endX + Math.cos(headAngle1) * arrowHeadSize,
+          endY + Math.sin(headAngle1) * arrowHeadSize
+        );
+        ctx.moveTo(endX, endY);
+        ctx.lineTo(
+          endX + Math.cos(headAngle2) * arrowHeadSize,
+          endY + Math.sin(headAngle2) * arrowHeadSize
+        );
+        ctx.lineWidth = 2 * dpr;
+        ctx.strokeStyle = "rgba(255, 200, 0, 0.9)";
+        ctx.stroke();
+      }
+
       // ID label
       const label = `ID: ${id}`;
       ctx.font = `${12 * dpr}px system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif`;
@@ -1590,6 +1635,7 @@
     const dotHistoryLengthInput = document.getElementById("dot-history-length");
     const dotHistorySmoothingInput = document.getElementById("dot-history-smoothing");
     const rotationInput = document.getElementById("rotation");
+    const arrowHistoryInput = document.getElementById("arrow-history");
     const resetCounterBtn = document.getElementById("reset-counter-btn");
     const deleteLinesBtn = document.getElementById("delete-lines-btn");
     const deleteDotsBtn = document.getElementById("delete-dots-btn");
@@ -1624,6 +1670,7 @@
     const dotHistoryLengthValueEl = document.getElementById("dot-history-length-value");
     const dotHistorySmoothingValueEl = document.getElementById("dot-history-smoothing-value");
     const rotationValueEl = document.getElementById("rotation-value");
+    const arrowHistoryValueEl = document.getElementById("arrow-history-value");
 
     if (purpleSizeInput) {
       const update = () => {
@@ -1827,6 +1874,19 @@
         if (rotationValueEl) rotationValueEl.textContent = `${rotationDegrees}°`;
       };
       rotationInput.addEventListener("input", () => {
+        update();
+      });
+      update();
+    }
+
+    if (arrowHistoryInput) {
+      const update = () => {
+        const val = parseInt(arrowHistoryInput.value, 10);
+        const safeVal = Number.isFinite(val) ? Math.max(0, Math.min(50, val)) : arrowHistoryLength;
+        arrowHistoryLength = safeVal;
+        if (arrowHistoryValueEl) arrowHistoryValueEl.textContent = `${safeVal}`;
+      };
+      arrowHistoryInput.addEventListener("input", () => {
         update();
       });
       update();
