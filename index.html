@@ -234,6 +234,42 @@
     background: rgba(0, 200, 120, 0.95);
   }
 
+  #line-side-controls {
+    grid-column: span 2;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 4px;
+  }
+
+  .line-side-control {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 4px;
+    border-radius: 4px;
+    background: rgba(20, 20, 20, 0.8);
+    font-size: 10px;
+  }
+
+  .line-side-control-label {
+    opacity: 0.8;
+  }
+
+  .line-side-toggle-btn {
+    padding: 3px 6px;
+    font-size: 10px;
+    border-radius: 4px;
+    border: none;
+    background: rgba(60, 60, 60, 0.9);
+    color: #fff;
+    cursor: pointer;
+  }
+
+  .line-side-toggle-btn.active {
+    background: rgba(0, 200, 120, 0.95);
+  }
+
   .hidden {
     display: none !important;
   }
@@ -404,6 +440,7 @@
         <button id="delete-line-tool-btn" type="button">Delete line tool</button>
         <button id="delete-dots-btn" type="button">Delete dots and purple rectangles reset its timers</button>
       </div>
+      <div id="line-side-controls"></div>
     </div>
     <div id="camera-controls">
       <button id="device-camera-btn" type="button" class="active-source">Device camera</button>
@@ -435,7 +472,7 @@
   let currentSource = "camera"; // "camera" or "youtube"
 
   // Line tools and line placement
-  const lineTools = []; // { id, color, crossings, personsOnLine, lastCountTimeById, lastCountInfoById }
+  const lineTools = []; // { id, color, crossings, personsOnLine, lastCountTimeById, lastCountInfoById, side }
   let activeToolId = 1;
   let lineToolActive = false;
   let eraseToolActive = false;
@@ -443,6 +480,7 @@
   let lineSegments = []; // array of { p1: {x,y}, p2: {x,y}, toolId }
   let hoveredLine = { index: -1, toolId: null };
   const toolButtons = new Map();
+  const lineSideControls = new Map();
   const toolColors = [
     "#00B4FF",
     "#FFB400",
@@ -839,6 +877,56 @@
     });
   }
 
+  function createLineSideControl(tool) {
+    const container = document.getElementById("line-side-controls");
+    if (!container) return;
+
+    const wrapper = document.createElement("div");
+    wrapper.className = "line-side-control";
+    wrapper.dataset.toolId = String(tool.id);
+
+    const label = document.createElement("span");
+    label.className = "line-side-control-label";
+    label.textContent = `Line ${tool.id}`;
+
+    const leftBtn = document.createElement("button");
+    leftBtn.type = "button";
+    leftBtn.className = "line-side-toggle-btn";
+    leftBtn.textContent = "Left";
+
+    const rightBtn = document.createElement("button");
+    rightBtn.type = "button";
+    rightBtn.className = "line-side-toggle-btn";
+    rightBtn.textContent = "Right";
+
+    const updateActive = () => {
+      if (tool.side === "left") {
+        leftBtn.classList.add("active");
+        rightBtn.classList.remove("active");
+      } else {
+        rightBtn.classList.add("active");
+        leftBtn.classList.remove("active");
+      }
+    };
+
+    leftBtn.addEventListener("click", () => {
+      tool.side = "left";
+      updateActive();
+    });
+
+    rightBtn.addEventListener("click", () => {
+      tool.side = "right";
+      updateActive();
+    });
+
+    updateActive();
+    wrapper.appendChild(label);
+    wrapper.appendChild(leftBtn);
+    wrapper.appendChild(rightBtn);
+    container.appendChild(wrapper);
+    lineSideControls.set(tool.id, wrapper);
+  }
+
   function getCanvasCoordinates(evt) {
     const rect = overlay.getBoundingClientRect();
     const clientX =
@@ -1098,6 +1186,49 @@
           ctx.strokeStyle = baseColor;
         }
         ctx.stroke();
+
+        // Draw direction arrow for this line from its center, 90° to the line
+        const tool = lineTools.find((t) => t.id === toolId);
+        if (tool) {
+          const cx = (p1.x + p2.x) / 2;
+          const cy = (p1.y + p2.y) / 2;
+          const dx = p2.x - p1.x;
+          const dy = p2.y - p1.y;
+          const len = Math.hypot(dx, dy);
+          if (len > 1e-3) {
+            const ux = dx / len;
+            const uy = dy / len;
+            // Left normal is (-uy, ux), right normal is (uy, -ux)
+            const nx = tool.side === "right" ? uy : -uy;
+            const ny = tool.side === "right" ? -ux : ux;
+
+            const arrowLength = Math.min(40, len * 0.25);
+            const ex = cx + nx * arrowLength;
+            const ey = cy + ny * arrowLength;
+
+            ctx.beginPath();
+            ctx.moveTo(cx, cy);
+            ctx.lineTo(ex, ey);
+            ctx.lineWidth = Math.max(2, lineWidth * 0.4);
+            ctx.strokeStyle = baseColor;
+            ctx.stroke();
+
+            // Arrowhead
+            const headLength = Math.max(6, lineWidth * 0.6);
+            const angle = Math.atan2(ny, nx);
+            const leftX = ex - headLength * Math.cos(angle - Math.PI / 6);
+            const leftY = ey - headLength * Math.sin(angle - Math.PI / 6);
+            const rightX = ex - headLength * Math.cos(angle + Math.PI / 6);
+            const rightY = ey - headLength * Math.sin(angle + Math.PI / 6);
+
+            ctx.beginPath();
+            ctx.moveTo(ex, ey);
+            ctx.lineTo(leftX, leftY);
+            ctx.moveTo(ex, ey);
+            ctx.lineTo(rightX, rightY);
+            ctx.stroke();
+          }
+        }
       });
     }
 
@@ -1276,6 +1407,25 @@
     // Collect all dots to draw (including persisting ones) from tracker
     const dotsToDraw = dotTracker.getRenderableDots(nowTime, dotPersistenceMs);
 
+    // Precompute line direction normals per tool (based on first segment) for side-aware counting
+    const toolNormals = new Map();
+    lineTools.forEach((tool) => {
+      const seg = lineSegments.find((s) => s.toolId === tool.id);
+      if (!seg) return;
+      const dx = seg.p2.x - seg.p1.x;
+      const dy = seg.p2.y - seg.p1.y;
+      const len = Math.hypot(dx, dy);
+      if (len <= 1e-3) return;
+      const ux = dx / len;
+      const uy = dy / len;
+      const nx = tool.side === "right" ? uy : -uy;
+      const ny = tool.side === "right" ? -ux : ux;
+      toolNormals.set(tool.id, { x: nx, y: ny });
+    });
+
+    // Map of person movement direction vectors (normalized) by id
+    const personDirections = new Map();
+
     // Draw per-person items and handle counting
     dotsToDraw.forEach((c) => {
       const { id, x: centerX, y: centerY } = c;
@@ -1352,6 +1502,10 @@
           if (len > 1e-2) {
             const nx = dx / len;
             const ny = dy / len;
+
+            // Store normalized movement direction for side-aware counting
+            personDirections.set(id, { x: nx, y: ny });
+
             const arrowLength = radius * 3;
             const endX = centerX + nx * arrowLength;
             const endY = centerY + ny * arrowLength;
@@ -1417,6 +1571,20 @@
           if (!tool.personsOnLine.has(presenceKey)) {
             const now = nowTime;
             const lastTime = tool.lastCountTimeById.get(id) || 0;
+
+            // Require person's movement direction to be similar to line's side arrow
+            const dir = personDirections.get(id);
+            const normal = toolNormals.get(tool.id);
+            let directionMatches = false;
+            if (dir && normal) {
+              const dot = dir.x * normal.x + dir.y * normal.y;
+              // Similar but not identical: require strong positive alignment (within ~45°)
+              directionMatches = dot > Math.cos(Math.PI / 4);
+            }
+
+            if (!directionMatches) {
+              return;
+            }
 
             let movedEnough = true;
             const lastInfoForMove = tool.lastCountInfoById.get(id);
@@ -1563,10 +1731,12 @@
       crossings: 0,
       personsOnLine: new Set(),
       lastCountTimeById: new Map(),
-      lastCountInfoById: new Map()
+      lastCountInfoById: new Map(),
+      side: "left"
     };
     lineTools.push(firstTool);
     createToolButton(firstTool);
+    createLineSideControl(firstTool);
     setActiveTool(1);
     renderCounters();
 
@@ -1580,10 +1750,12 @@
           crossings: 0,
           personsOnLine: new Set(),
           lastCountTimeById: new Map(),
-          lastCountInfoById: new Map()
+          lastCountInfoById: new Map(),
+          side: "left"
         };
         lineTools.push(tool);
         createToolButton(tool);
+        createLineSideControl(tool);
         setActiveTool(newId);
         lineToolActive = false;
         if (lineToolBtn) lineToolBtn.classList.remove("active");
@@ -1609,6 +1781,13 @@
           btn.parentNode.removeChild(btn);
         }
         toolButtons.delete(removed.id);
+
+        // Remove its side control
+        const sideCtrl = lineSideControls.get(removed.id);
+        if (sideCtrl && sideCtrl.parentNode) {
+          sideCtrl.parentNode.removeChild(sideCtrl);
+        }
+        lineSideControls.delete(removed.id);
 
         // Switch active tool to the last remaining
         const lastTool = lineTools[lineTools.length - 1];
