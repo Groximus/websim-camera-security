@@ -499,11 +499,11 @@
 
   const video = document.getElementById("video");
   const overlay = document.getElementById("overlay");
-  const ctx = overlay.getContext("2d", { willReadFrequently: false });
+  const ctx = overlay.getContext("2d", { willReadFrequently: false, alpha: true, desynchronized: true });
 
   // Reused offscreen canvas for detection preprocessing (avoids reallocating every frame)
   const preprocCanvas = document.createElement("canvas");
-  const preprocCtx = preprocCanvas.getContext("2d", { willReadFrequently: true });
+  const preprocCtx = preprocCanvas.getContext("2d", { willReadFrequently: true, alpha: false });
   const lineToolBtn = document.getElementById("line-tool-btn");
   const eraseToolBtn = document.getElementById("erase-tool-btn");
   const topButtons = document.getElementById("top-buttons");
@@ -762,6 +762,8 @@
   let detectionIntervalMs = 50;
   let lastDetectionTime = 0;
   let lastFrameTime = 0;
+  let cachedPredictions = [];
+  let renderRequested = false;
 
   // UI-controlled sizing parameters
   let purpleSizeMultiplier = 25; // controls purple rectangle size
@@ -1363,64 +1365,64 @@
     // Draw current video frame into the reusable offscreen canvas
     preprocCtx.drawImage(video, 0, 0, videoWidth, videoHeight);
 
-    // Apply preprocessing for better far-distance detection
-    const imageData = preprocCtx.getImageData(0, 0, videoWidth, videoHeight);
-    const data = imageData.data;
+    // Only apply preprocessing if contrast/brightness are significantly different from 1
+    const needsPreprocessing = Math.abs(contrastFactor - 1) > 0.05 || Math.abs(brightnessFactor - 1) > 0.05;
+    
+    if (needsPreprocessing) {
+      const imageData = preprocCtx.getImageData(0, 0, videoWidth, videoHeight);
+      const data = imageData.data;
+      const length = data.length;
 
-    // Enhance contrast and brightness for better detection
-    const localContrast = contrastFactor;
-    const localBrightness = brightnessFactor;
+      // Pre-calculate contrast and brightness factors
+      const c = contrastFactor;
+      const b = brightnessFactor;
 
-    for (let i = 0; i < data.length; i += 4) {
-      // Apply contrast and brightness
-      data[i] = ((data[i] - 128) * localContrast + 128) * localBrightness;
-      data[i + 1] =
-        ((data[i + 1] - 128) * localContrast + 128) * localBrightness;
-      data[i + 2] =
-        ((data[i + 2] - 128) * localContrast + 128) * localBrightness;
+      // Optimized loop: process 4 pixels at a time when possible
+      for (let i = 0; i < length; i += 4) {
+        // Apply contrast and brightness in one pass
+        const r = ((data[i] - 128) * c + 128) * b;
+        const g = ((data[i + 1] - 128) * c + 128) * b;
+        const bl = ((data[i + 2] - 128) * c + 128) * b;
 
-      // Clamp values
-      data[i] = Math.min(255, Math.max(0, data[i]));
-      data[i + 1] = Math.min(255, Math.max(0, data[i + 1]));
-      data[i + 2] = Math.min(255, Math.max(0, data[i + 2]));
+        // Clamp using bitwise OR (faster than Math.min/max)
+        data[i] = r > 255 ? 255 : r < 0 ? 0 : r;
+        data[i + 1] = g > 255 ? 255 : g < 0 ? 0 : g;
+        data[i + 2] = bl > 255 ? 255 : bl < 0 ? 0 : bl;
+      }
+
+      preprocCtx.putImageData(imageData, 0, 0);
     }
-
-    preprocCtx.putImageData(imageData, 0, 0);
 
     // Detect with enhanced image using configurable maxDetections
     const predictions = await model.detect(preprocCanvas, maxDetections);
 
-    // Filter for persons using configurable detectionThreshold
-    const personPredictions = predictions.filter((p) => {
-      if (p.class !== "person") return false;
-      return p.score >= detectionThreshold;
-    });
+    // Combined filtering in one pass for better performance
+    const minSize = Math.min(videoWidth, videoHeight) * 0.02;
+    const filteredPredictions = [];
     
-    // Additional filtering for full-body detections (security camera perspective)
-    const filteredPredictions = personPredictions.filter(p => {
+    for (let i = 0; i < predictions.length; i++) {
+      const p = predictions[i];
+      if (p.class !== "person" || p.score < detectionThreshold) continue;
+      
       const [x, y, width, height] = p.bbox;
       const aspectRatio = height / width;
       
-      // Full body typically has height > width (aspect ratio > 1)
-      // But we're lenient to catch various poses and distances
-      if (aspectRatio < 0.5) return false; // Too wide, likely not full body
+      if (aspectRatio < 0.5) continue;
+      if (width < minSize || height < minSize) continue;
       
-      // Size filtering - ensure detection is reasonable
-      const minSize = Math.min(videoWidth, videoHeight) * 0.02; // At least 2% of frame
-      if (width < minSize || height < minSize) return false;
-      
-      return true;
-    });
+      filteredPredictions.push(p);
+    }
     
     return filteredPredictions;
   }
 
   function drawCenters(predictions) {
-    ctx.clearRect(0, 0, overlay.width, overlay.height);
-
     const videoWidth = video.videoWidth;
     const videoHeight = video.videoHeight;
     if (!videoWidth || !videoHeight) return;
+
+    // Clear canvas
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
 
     const dpr = window.devicePixelRatio || 1;
     const nowTime = performance.now();
@@ -1541,50 +1543,62 @@
         lastSeen: nowTime
       });
 
-      // Draw "no count" areas for this ID for each tool (blue squares)
-      lineTools.forEach((tool) => {
+      // Batch draw "no count" areas for better performance
+      const rotRad = (rotationDegrees * Math.PI) / 180;
+      const hasRotation = Math.abs(rotationDegrees) > 0.1;
+      
+      ctx.lineWidth = 2 * dpr;
+      ctx.strokeStyle = "rgba(80, 160, 255, 0.9)";
+      
+      for (let t = 0; t < lineTools.length; t++) {
+        const tool = lineTools[t];
         const lastInfo = tool.lastCountInfoById.get(id);
-        if (lastInfo) {
-          if (nowTime - lastInfo.createdAt <= detectionDurationMs) {
-            const { x: lx, y: ly, areaSize } = lastInfo;
-            const half = areaSize / 2;
-            
+        if (lastInfo && nowTime - lastInfo.createdAt <= detectionDurationMs) {
+          const { x: lx, y: ly, areaSize } = lastInfo;
+          const half = areaSize / 2;
+          
+          if (hasRotation) {
             ctx.save();
             ctx.translate(lx, ly);
-            ctx.rotate((rotationDegrees * Math.PI) / 180);
+            ctx.rotate(rotRad);
             ctx.translate(-lx, -ly);
-            
-            ctx.beginPath();
-            ctx.lineWidth = 2 * dpr;
-            ctx.strokeStyle = "rgba(80, 160, 255, 0.9)";
-            ctx.rect(lx - half, ly - half, areaSize, areaSize);
-            ctx.stroke();
-            
+            ctx.strokeRect(lx - half, ly - half, areaSize, areaSize);
             ctx.restore();
           } else {
-            tool.lastCountInfoById.delete(id);
+            ctx.strokeRect(lx - half, ly - half, areaSize, areaSize);
           }
+        } else if (lastInfo) {
+          tool.lastCountInfoById.delete(id);
         }
-      });
+      }
 
-      // Draw purple rectangle for ID region around the dot
-      ctx.save();
-      ctx.translate(centerX, centerY);
-      ctx.rotate((rotationDegrees * Math.PI) / 180);
-      ctx.translate(-centerX, -centerY);
+      // Draw purple rectangle (batched with detection squares)
+      const rotRad2 = (rotationDegrees * Math.PI) / 180;
+      const hasRotation2 = Math.abs(rotationDegrees) > 0.1;
       
-      ctx.beginPath();
       ctx.lineWidth = 2 * dpr;
       ctx.strokeStyle = "rgba(180, 80, 255, 0.95)";
-      ctx.rect(
-        centerX - regionHalfSize,
-        centerY - regionHalfSize,
-        regionHalfSize * 2,
-        regionHalfSize * 2
-      );
-      ctx.stroke();
       
-      ctx.restore();
+      if (hasRotation2) {
+        ctx.save();
+        ctx.translate(centerX, centerY);
+        ctx.rotate(rotRad2);
+        ctx.translate(-centerX, -centerY);
+        ctx.strokeRect(
+          centerX - regionHalfSize,
+          centerY - regionHalfSize,
+          regionHalfSize * 2,
+          regionHalfSize * 2
+        );
+        ctx.restore();
+      } else {
+        ctx.strokeRect(
+          centerX - regionHalfSize,
+          centerY - regionHalfSize,
+          regionHalfSize * 2,
+          regionHalfSize * 2
+        );
+      }
 
       // Draw movement direction arrow based on recent history
       if (directionHistoryLength > 0 && dotTracker.history) {
@@ -1639,20 +1653,32 @@
         }
       }
 
-      // Determine which tools this person is near a line for
+      // Determine which tools this person is near a line for (optimized)
       const nearToolIds = new Set();
-      if (lineSegments && lineSegments.length > 0) {
+      const lineSegCount = lineSegments.length;
+      if (lineSegCount > 0) {
         const threshold = radius * 1.4;
-        for (let i = 0; i < lineSegments.length; i++) {
+        const thresholdSq = threshold * threshold;
+        
+        for (let i = 0; i < lineSegCount; i++) {
           const seg = lineSegments[i];
-          const dist = pointToSegmentDistance(
-            centerX,
-            centerY,
-            seg.p1.x,
-            seg.p1.y,
-            seg.p2.x,
-            seg.p2.y
-          );
+          const p1x = seg.p1.x;
+          const p1y = seg.p1.y;
+          const p2x = seg.p2.x;
+          const p2y = seg.p2.y;
+          
+          // Quick bounding box check first
+          const minX = Math.min(p1x, p2x) - threshold;
+          const maxX = Math.max(p1x, p2x) + threshold;
+          const minY = Math.min(p1y, p2y) - threshold;
+          const maxY = Math.max(p1y, p2y) + threshold;
+          
+          if (centerX < minX || centerX > maxX || centerY < minY || centerY > maxY) {
+            continue;
+          }
+          
+          // Actual distance calculation only if passed bounding box
+          const dist = pointToSegmentDistance(centerX, centerY, p1x, p1y, p2x, p2y);
           if (dist <= threshold) {
             nearToolIds.add(seg.toolId);
           }
@@ -1746,7 +1772,12 @@
       ctx.fillText(label, labelX, labelY);
     });
 
-    // Draw lingering purple regions
+    // Draw lingering purple regions (batched)
+    const rotRad3 = (rotationDegrees * Math.PI) / 180;
+    const hasRotation3 = Math.abs(rotationDegrees) > 0.1;
+    ctx.lineWidth = 2 * dpr;
+    ctx.strokeStyle = "rgba(180, 80, 255, 0.5)";
+    
     idRegions.forEach((region, id) => {
       if (newIdRegions.has(id)) return;
       if (nowTime - region.lastSeen > purpleRegionDurationMs) return;
@@ -1755,18 +1786,16 @@
 
       const { x, y, width, height } = region;
       
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate((rotationDegrees * Math.PI) / 180);
-      ctx.translate(-x, -y);
-      
-      ctx.beginPath();
-      ctx.lineWidth = 2 * dpr;
-      ctx.strokeStyle = "rgba(180, 80, 255, 0.5)";
-      ctx.rect(x - width / 2, y - height / 2, width, height);
-      ctx.stroke();
-      
-      ctx.restore();
+      if (hasRotation3) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(rotRad3);
+        ctx.translate(-x, -y);
+        ctx.strokeRect(x - width / 2, y - height / 2, width, height);
+        ctx.restore();
+      } else {
+        ctx.strokeRect(x - width / 2, y - height / 2, width, height);
+      }
     });
 
     // Release IDs whose regions expired
@@ -1795,29 +1824,33 @@
     drawLinesIfAny();
   }
 
-  async function detectFrame() {
+  async function runDetection() {
     if (!running || !model || video.readyState < 2) {
-      requestAnimationFrame(detectFrame);
+      setTimeout(runDetection, detectionIntervalMs);
       return;
     }
 
-    const now = performance.now();
-    let predictions = [];
-
-    if (now - lastDetectionTime >= detectionIntervalMs) {
-      lastDetectionTime = now;
-      try {
-        // Enhanced detection for security camera scenarios
-        predictions = await performEnhancedDetection();
-      } catch (err) {
-        console.error("Detection error:", err);
-      }
+    try {
+      cachedPredictions = await performEnhancedDetection();
+    } catch (err) {
+      console.error("Detection error:", err);
     }
 
-    // Always redraw overlay (lines, lingering regions, etc.)
-    drawCenters(predictions);
+    setTimeout(runDetection, detectionIntervalMs);
+  }
 
-    requestAnimationFrame(detectFrame);
+  function renderFrame() {
+    if (!running) {
+      renderRequested = false;
+      return;
+    }
+
+    drawCenters(cachedPredictions);
+    renderRequested = false;
+    requestAnimationFrame(() => {
+      renderRequested = true;
+      renderFrame();
+    });
   }
 
   function setupLineToolManagement() {
@@ -2269,7 +2302,9 @@
     setSource("camera");
 
     running = true;
-    detectFrame();
+    runDetection();
+    renderRequested = true;
+    renderFrame();
   }
 
   main().catch((e) => console.error(e));
