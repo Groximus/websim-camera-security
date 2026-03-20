@@ -468,7 +468,7 @@
           Direction history length
           <span id="direction-history-length-value" class="slider-value"></span>
         </label>
-        <input id="direction-history-length" type="range" min="0" max="20" step="1" value="20">
+        <input id="direction-history-length" type="range" min="0" max="200" step="1" value="20">
       </div>
       <div class="control-group">
         <label for="rotation">
@@ -2287,7 +2287,7 @@
       const update = () => {
         const val = parseInt(directionHistoryLengthInput.value, 10);
         const safeVal = Number.isFinite(val)
-          ? Math.max(0, Math.min(20, val))
+          ? Math.max(0, Math.min(200, val))
           : directionHistoryLength;
         directionHistoryLength = safeVal;
         if (directionHistoryLengthValueEl) {
