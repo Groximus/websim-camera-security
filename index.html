@@ -957,13 +957,30 @@
     rightBtn.className = "line-side-toggle-btn";
     rightBtn.textContent = "Right";
 
+    const bothBtn = document.createElement("button");
+    bothBtn.type = "button";
+    bothBtn.className = "line-side-toggle-btn";
+    bothBtn.textContent = "Both";
+
+    const anyBtn = document.createElement("button");
+    anyBtn.type = "button";
+    anyBtn.className = "line-side-toggle-btn";
+    anyBtn.textContent = "Any";
+
     const updateActive = () => {
+      leftBtn.classList.remove("active");
+      rightBtn.classList.remove("active");
+      bothBtn.classList.remove("active");
+      anyBtn.classList.remove("active");
+      
       if (tool.side === "left") {
         leftBtn.classList.add("active");
-        rightBtn.classList.remove("active");
-      } else {
+      } else if (tool.side === "right") {
         rightBtn.classList.add("active");
-        leftBtn.classList.remove("active");
+      } else if (tool.side === "both") {
+        bothBtn.classList.add("active");
+      } else if (tool.side === "any") {
+        anyBtn.classList.add("active");
       }
     };
 
@@ -977,10 +994,22 @@
       updateActive();
     });
 
+    bothBtn.addEventListener("click", () => {
+      tool.side = "both";
+      updateActive();
+    });
+
+    anyBtn.addEventListener("click", () => {
+      tool.side = "any";
+      updateActive();
+    });
+
     updateActive();
     wrapper.appendChild(label);
     wrapper.appendChild(leftBtn);
     wrapper.appendChild(rightBtn);
+    wrapper.appendChild(bothBtn);
+    wrapper.appendChild(anyBtn);
     container.appendChild(wrapper);
     lineSideControls.set(tool.id, wrapper);
   }
@@ -1697,13 +1726,26 @@
             const lastTime = tool.lastCountTimeById.get(id) || 0;
 
             // Require person's movement direction to be similar to line's side arrow
-            const dir = personDirections.get(id);
-            const normal = toolNormals.get(tool.id);
             let directionMatches = false;
-            if (dir && normal) {
-              const dot = dir.x * normal.x + dir.y * normal.y;
-              // Similar but not identical: require strong positive alignment (within ~45°)
-              directionMatches = dot > Math.cos(Math.PI / 4);
+            
+            if (tool.side === "any") {
+              // "Any" mode: count all people regardless of direction
+              directionMatches = true;
+            } else {
+              const dir = personDirections.get(id);
+              const normal = toolNormals.get(tool.id);
+              
+              if (dir && normal) {
+                const dot = dir.x * normal.x + dir.y * normal.y;
+                
+                if (tool.side === "both") {
+                  // "Both" mode: count if moving in either left or right direction
+                  directionMatches = Math.abs(dot) > Math.cos(Math.PI / 4);
+                } else {
+                  // "Left" or "Right" mode: require strong positive alignment (within ~45°)
+                  directionMatches = dot > Math.cos(Math.PI / 4);
+                }
+              }
             }
 
             if (!directionMatches) {
