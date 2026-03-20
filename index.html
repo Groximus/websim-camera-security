@@ -471,6 +471,13 @@
         <input id="direction-history-length" type="range" min="0" max="200" step="1" value="20">
       </div>
       <div class="control-group">
+        <label for="direction-threshold">
+          Direction threshold (degrees)
+          <span id="direction-threshold-value" class="slider-value"></span>
+        </label>
+        <input id="direction-threshold" type="range" min="0" max="360" step="1" value="45">
+      </div>
+      <div class="control-group">
         <label for="rotation">
           Rotation (degrees)
           <span id="rotation-value" class="slider-value"></span>
@@ -744,6 +751,7 @@
   let dotHistoryLength = 10; // how many previous detections to use for smoothing
   let dotHistorySmoothing = 1; // strength of historical influence (0..3)
   let directionHistoryLength = 20; // how many recent updates to use for direction arrow
+  let directionThresholdDegrees = 45; // angular tolerance between person and line directions
   let rotationDegrees = 0; // rotation angle for squares in degrees
   dotTracker.setHistoryConfig(dotHistoryLength, dotHistorySmoothing);
 
@@ -1787,13 +1795,15 @@
               directionMatches = true;
             } else if (dir && normal) {
               const dot = dir.x * normal.x + dir.y * normal.y;
+              const rad = (directionThresholdDegrees * Math.PI) / 180;
+              const cosThreshold = Math.cos(rad);
               
               if (tool.side === "both") {
                 // Both directions: accept strong alignment in either direction
-                directionMatches = Math.abs(dot) > Math.cos(Math.PI / 4);
+                directionMatches = Math.abs(dot) > cosThreshold;
               } else {
-                // Left or Right: require strong positive alignment (within ~45°)
-                directionMatches = dot > Math.cos(Math.PI / 4);
+                // Left or Right: require strong positive alignment
+                directionMatches = dot > cosThreshold;
               }
             }
 
@@ -2050,6 +2060,7 @@
     const dotHistoryLengthInput = document.getElementById("dot-history-length");
     const dotHistorySmoothingInput = document.getElementById("dot-history-smoothing");
     const directionHistoryLengthInput = document.getElementById("direction-history-length");
+    const directionThresholdInput = document.getElementById("direction-threshold");
     const rotationInput = document.getElementById("rotation");
     const resetCounterBtn = document.getElementById("reset-counter-btn");
     const deleteLinesBtn = document.getElementById("delete-lines-btn");
@@ -2086,6 +2097,7 @@
     const dotHistoryLengthValueEl = document.getElementById("dot-history-length-value");
     const dotHistorySmoothingValueEl = document.getElementById("dot-history-smoothing-value");
     const directionHistoryLengthValueEl = document.getElementById("direction-history-length-value");
+    const directionThresholdValueEl = document.getElementById("direction-threshold-value");
     const rotationValueEl = document.getElementById("rotation-value");
 
     if (purpleSizeInput) {
@@ -2295,6 +2307,23 @@
         }
       };
       directionHistoryLengthInput.addEventListener("input", () => {
+        update();
+      });
+      update();
+    }
+
+    if (directionThresholdInput) {
+      const update = () => {
+        const val = parseInt(directionThresholdInput.value, 10);
+        const safeVal = Number.isFinite(val)
+          ? Math.max(0, Math.min(360, val))
+          : directionThresholdDegrees;
+        directionThresholdDegrees = safeVal;
+        if (directionThresholdValueEl) {
+          directionThresholdValueEl.textContent = `${safeVal}°`;
+        }
+      };
+      directionThresholdInput.addEventListener("input", () => {
         update();
       });
       update();
