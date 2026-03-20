@@ -1076,7 +1076,7 @@
     const videoHeight = video.videoHeight;
     if (!videoWidth || !videoHeight) return null;
 
-    const scale = Math.max(rect.width / videoWidth, rect.height / videoHeight);
+    const scale = Math.min(rect.width / videoWidth, rect.height / videoHeight);
     const displayedWidth = videoWidth * scale;
     const displayedHeight = videoHeight * scale;
     const offsetX = (rect.width - displayedWidth) / 2;
