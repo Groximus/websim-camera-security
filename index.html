@@ -300,6 +300,20 @@
     opacity: 0.8;
   }
 
+  .line-side-edit-btn {
+    padding: 2px 4px;
+    font-size: 10px;
+    border-radius: 4px;
+    border: none;
+    background: rgba(60, 60, 60, 0.9);
+    color: #fff;
+    cursor: pointer;
+  }
+
+  .line-side-edit-btn:active {
+    background: rgba(90, 90, 90, 0.95);
+  }
+
   .line-side-toggle-btn {
     padding: 3px 6px;
     font-size: 10px;
@@ -333,6 +347,24 @@
   }
 
   #toggle-ui-btn:active {
+    background: rgba(80, 80, 80, 0.95);
+  }
+
+  #rotate-video-btn {
+    position: fixed;
+    bottom: 10px;
+    right: 110px;
+    padding: 6px 10px;
+    font-size: 12px;
+    border-radius: 6px;
+    border: none;
+    background: rgba(40, 40, 40, 0.95);
+    color: #fff;
+    cursor: pointer;
+    z-index: 10;
+  }
+
+  #rotate-video-btn:active {
     background: rgba(80, 80, 80, 0.95);
   }
   </style>
@@ -498,6 +530,7 @@
       <button id="youtube-live-btn" type="button">YouTube live</button>
     </div>
     <div id="manual-count-controls"></div>
+    <button id="rotate-video-btn" type="button">Rotate video</button>
     <button id="toggle-ui-btn" type="button">Hide controls</button>
   </div>
   <script type="module">
@@ -521,6 +554,7 @@
   const youtubeLiveBtn = document.getElementById("youtube-live-btn");
   const youtubeFrame = document.getElementById("youtube-frame");
   const toggleUiBtn = document.getElementById("toggle-ui-btn");
+  const rotateVideoBtn = document.getElementById("rotate-video-btn");
 
   let model = null;
   let stream = null;
@@ -528,7 +562,7 @@
   let currentSource = "camera"; // "camera" or "youtube"
 
   // Line tools and line placement
-  const lineTools = []; // { id, color, crossings, personsOnLine, lastCountTimeById, lastCountInfoById, side }
+  const lineTools = []; // { id, color, name, crossings, personsOnLine, lastCountTimeById, lastCountInfoById, side }
   let activeToolId = 1;
   let lineToolActive = false;
   let eraseToolActive = false;
@@ -892,7 +926,7 @@
     }
     const parts = lineTools.map(
       (tool) =>
-        `<span style="color:${tool.color}">Count ${tool.id}: ${tool.crossings}</span>`
+        `<span style="color:${tool.color}">${tool.name || `Line ${tool.id}`}: ${tool.crossings}</span>`
     );
     counterContainerEl.innerHTML = parts.join("&nbsp;&nbsp;&nbsp;");
   }
@@ -904,6 +938,8 @@
   function setActiveTool(toolId) {
     activeToolId = toolId;
 
+    const activeTool = lineTools.find((t) => t.id === toolId);
+
     // Update active state of the small tool selector buttons
     toolButtons.forEach((btn, id) => {
       if (id === toolId) {
@@ -914,16 +950,36 @@
     });
 
     // Update the main line tool button label to match the selected tool
-    if (lineToolBtn) {
-      lineToolBtn.textContent = `Line tool ${toolId}`;
+    if (lineToolBtn && activeTool) {
+      lineToolBtn.textContent = activeTool.name || `Line tool ${toolId}`;
     }
+  }
+
+  function updateToolNameDisplay(tool) {
+    if (!tool) return;
+    const btn = toolButtons.get(tool.id);
+    if (btn) {
+      btn.textContent = tool.name || `Line ${tool.id}`;
+    }
+    const manual = manualCountControls.get(tool.id);
+    if (manual && manual.labelEl) {
+      manual.labelEl.textContent = tool.name || `Line ${tool.id}`;
+    }
+    const sideCtrl = lineSideControls.get(tool.id);
+    if (sideCtrl && sideCtrl.labelEl) {
+      sideCtrl.labelEl.textContent = tool.name || `Line ${tool.id}`;
+    }
+    if (activeToolId === tool.id && lineToolBtn) {
+      lineToolBtn.textContent = tool.name || `Line tool ${tool.id}`;
+    }
+    renderCounters();
   }
 
   function createToolButton(tool) {
     if (!topButtons) return;
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.textContent = `Tool ${tool.id}`;
+    btn.textContent = tool.name || `Line ${tool.id}`;
     btn.classList.add("line-tool-selector");
     btn.style.borderBottom = `3px solid ${tool.color}`;
     btn.style.color = tool.color;
@@ -951,7 +1007,22 @@
 
     const label = document.createElement("span");
     label.className = "line-side-control-label";
-    label.textContent = `Line ${tool.id}`;
+    label.textContent = tool.name || `Line ${tool.id}`;
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "line-side-edit-btn";
+    editBtn.textContent = "✎";
+
+    editBtn.addEventListener("click", () => {
+      const currentName = tool.name || `Line ${tool.id}`;
+      const newName = window.prompt("Enter line name", currentName);
+      if (!newName) return;
+      const trimmed = newName.trim();
+      if (!trimmed) return;
+      tool.name = trimmed;
+      updateToolNameDisplay(tool);
+    });
 
     const leftBtn = document.createElement("button");
     leftBtn.type = "button";
@@ -1012,12 +1083,13 @@
 
     updateActive();
     wrapper.appendChild(label);
+    wrapper.appendChild(editBtn);
     wrapper.appendChild(leftBtn);
     wrapper.appendChild(rightBtn);
     wrapper.appendChild(bothBtn);
     wrapper.appendChild(anyBtn);
     container.appendChild(wrapper);
-    lineSideControls.set(tool.id, wrapper);
+    lineSideControls.set(tool.id, { wrapper, labelEl: label });
   }
 
   function createManualCountControl(tool) {
@@ -1030,7 +1102,7 @@
 
     const label = document.createElement("span");
     label.className = "manual-count-label";
-    label.textContent = `Count ${tool.id}`;
+    label.textContent = tool.name || `Line ${tool.id}`;
 
     const valueEl = document.createElement("span");
     valueEl.className = "manual-count-value";
@@ -1067,7 +1139,7 @@
     wrapper.appendChild(plusBtn);
 
     container.appendChild(wrapper);
-    manualCountControls.set(tool.id, { wrapper, valueEl });
+    manualCountControls.set(tool.id, { wrapper, valueEl, labelEl: label });
   }
 
   function getCanvasCoordinates(evt) {
@@ -2000,6 +2072,7 @@
     const firstTool = {
       id: 1,
       color: firstColor,
+      name: "Line 1",
       crossings: 0,
       personsOnLine: new Set(),
       lastCountTimeById: new Map(),
@@ -2020,6 +2093,7 @@
         const tool = {
           id: newId,
           color,
+          name: `Line ${newId}`,
           crossings: 0,
           personsOnLine: new Set(),
           lastCountTimeById: new Map(),
@@ -2058,8 +2132,8 @@
 
         // Remove its side control
         const sideCtrl = lineSideControls.get(removed.id);
-        if (sideCtrl && sideCtrl.parentNode) {
-          sideCtrl.parentNode.removeChild(sideCtrl);
+        if (sideCtrl && sideCtrl.wrapper && sideCtrl.wrapper.parentNode) {
+          sideCtrl.wrapper.parentNode.removeChild(sideCtrl.wrapper);
         }
         lineSideControls.delete(removed.id);
 
@@ -2386,6 +2460,16 @@
         update();
       });
       update();
+
+      if (rotateVideoBtn) {
+        rotateVideoBtn.addEventListener("click", () => {
+          const current = Number.isFinite(rotationDegrees) ? rotationDegrees : 0;
+          const next = (current + 90) % 360;
+          rotationInput.value = String(next);
+          const event = new Event("input", { bubbles: true });
+          rotationInput.dispatchEvent(event);
+        });
+      }
     }
 
     if (resetCounterBtn) {
