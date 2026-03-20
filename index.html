@@ -1307,7 +1307,7 @@
     return Math.sqrt(ddx * ddx + ddy * ddy);
   }
 
-  function drawDirectionCone(cx, cy, dirX, dirY, arrowLength, baseColor) {
+  function drawDirectionCone(sx, sy, dirX, dirY, arrowLength, baseColor) {
     const len = arrowLength * 1.2;
     if (!len || !isFinite(len)) return;
 
@@ -1323,11 +1323,11 @@
 
     ctx.save();
     ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.arc(cx, cy, radius, startAngle, endAngle);
+    ctx.moveTo(sx, sy);
+    ctx.arc(sx, sy, radius, startAngle, endAngle);
     ctx.closePath();
     ctx.strokeStyle = baseColor;
-    ctx.lineWidth = Math.max(1, lineWidth * 0.25);
+    ctx.lineWidth = Math.max(1, lineWidth * 0.5);
     ctx.globalAlpha = 0.4;
     ctx.stroke();
     ctx.restore();
@@ -1356,7 +1356,8 @@
         }
         ctx.stroke();
 
-        // Draw direction arrow for this line from its center, 90° to the line
+        // Draw direction arrow for this line from its center, 90° to the line,
+        // scaled and positioned based on line width so it stays visible at the edge.
         if (tool) {
           const cx = (p1.x + p2.x) / 2;
           const cy = (p1.y + p2.y) / 2;
@@ -1367,92 +1368,102 @@
             const ux = dx / len;
             const uy = dy / len;
 
+            const edgeOffset = lineWidth / 2;
+            const arrowLength = Math.max(lineWidth * 2, Math.min(40, len * 0.25));
+            const arrowStrokeWidth = Math.max(2, lineWidth * 0.6);
+            const headLength = Math.max(6, lineWidth * 0.9);
+
             if (tool.side === "any") {
-              // Draw a circle for "any direction"
+              // Draw an outer ring for "any direction", aligned with line width
               ctx.beginPath();
-              const circleRadius = Math.min(20, len * 0.15);
+              const circleRadius = edgeOffset + lineWidth * 0.75;
               ctx.arc(cx, cy, circleRadius, 0, Math.PI * 2);
-              ctx.lineWidth = Math.max(2, lineWidth * 0.4);
+              ctx.lineWidth = arrowStrokeWidth;
               ctx.strokeStyle = baseColor;
               ctx.stroke();
             } else if (tool.side === "both") {
-              // Draw arrows on both sides
-              const arrowLength = Math.min(40, len * 0.25);
-              
+              // Draw arrows on both sides from the border of the line
               // Left arrow
               const nxLeft = -uy;
               const nyLeft = ux;
-              const exLeft = cx + nxLeft * arrowLength;
-              const eyLeft = cy + nyLeft * arrowLength;
-              
+              const sxLeft = cx + nxLeft * edgeOffset;
+              const syLeft = cy + nyLeft * edgeOffset;
+              const exLeft = sxLeft + nxLeft * arrowLength;
+              const eyLeft = syLeft + nyLeft * arrowLength;
+
               ctx.beginPath();
-              ctx.moveTo(cx, cy);
+              ctx.moveTo(sxLeft, syLeft);
               ctx.lineTo(exLeft, eyLeft);
-              ctx.lineWidth = Math.max(2, lineWidth * 0.4);
+              ctx.lineWidth = arrowStrokeWidth;
               ctx.strokeStyle = baseColor;
               ctx.stroke();
-              
-              const headLength = Math.max(6, lineWidth * 0.6);
+
               const angleLeft = Math.atan2(nyLeft, nxLeft);
               const leftXLeft = exLeft - headLength * Math.cos(angleLeft - Math.PI / 6);
               const leftYLeft = eyLeft - headLength * Math.sin(angleLeft - Math.PI / 6);
               const rightXLeft = exLeft - headLength * Math.cos(angleLeft + Math.PI / 6);
               const rightYLeft = eyLeft - headLength * Math.sin(angleLeft + Math.PI / 6);
-              
+
               ctx.beginPath();
               ctx.moveTo(exLeft, eyLeft);
               ctx.lineTo(leftXLeft, leftYLeft);
               ctx.moveTo(exLeft, eyLeft);
               ctx.lineTo(rightXLeft, rightYLeft);
+              ctx.lineWidth = arrowStrokeWidth;
               ctx.stroke();
 
               // Direction cone for left arrow
-              drawDirectionCone(cx, cy, nxLeft, nyLeft, arrowLength, baseColor);
-              
+              drawDirectionCone(sxLeft, syLeft, nxLeft, nyLeft, arrowLength, baseColor);
+
               // Right arrow
               const nxRight = uy;
               const nyRight = -ux;
-              const exRight = cx + nxRight * arrowLength;
-              const eyRight = cy + nyRight * arrowLength;
-              
+              const sxRight = cx + nxRight * edgeOffset;
+              const syRight = cy + nyRight * edgeOffset;
+              const exRight = sxRight + nxRight * arrowLength;
+              const eyRight = syRight + nyRight * arrowLength;
+
               ctx.beginPath();
-              ctx.moveTo(cx, cy);
+              ctx.moveTo(sxRight, syRight);
               ctx.lineTo(exRight, eyRight);
+              ctx.lineWidth = arrowStrokeWidth;
+              ctx.strokeStyle = baseColor;
               ctx.stroke();
-              
+
               const angleRight = Math.atan2(nyRight, nxRight);
               const leftXRight = exRight - headLength * Math.cos(angleRight - Math.PI / 6);
               const leftYRight = eyRight - headLength * Math.sin(angleRight - Math.PI / 6);
               const rightXRight = exRight - headLength * Math.cos(angleRight + Math.PI / 6);
               const rightYRight = eyRight - headLength * Math.sin(angleRight + Math.PI / 6);
-              
+
               ctx.beginPath();
               ctx.moveTo(exRight, eyRight);
               ctx.lineTo(leftXRight, leftYRight);
               ctx.moveTo(exRight, eyRight);
               ctx.lineTo(rightXRight, rightYRight);
+              ctx.lineWidth = arrowStrokeWidth;
               ctx.stroke();
 
               // Direction cone for right arrow
-              drawDirectionCone(cx, cy, nxRight, nyRight, arrowLength, baseColor);
+              drawDirectionCone(sxRight, syRight, nxRight, nyRight, arrowLength, baseColor);
             } else {
-              // Single arrow for left or right
+              // Single arrow for left or right, starting at the border of the line
               const nx = tool.side === "right" ? uy : -uy;
               const ny = tool.side === "right" ? -ux : ux;
 
-              const arrowLength = Math.min(40, len * 0.25);
-              const ex = cx + nx * arrowLength;
-              const ey = cy + ny * arrowLength;
+              const sx = cx + nx * edgeOffset;
+              const sy = cy + ny * edgeOffset;
+              const ex = sx + nx * arrowLength;
+              const ey = sy + ny * arrowLength;
 
               ctx.beginPath();
-              ctx.moveTo(cx, cy);
+              ctx.moveTo(sx, sy);
               ctx.lineTo(ex, ey);
-              ctx.lineWidth = Math.max(2, lineWidth * 0.4);
+              ctx.lineWidth = arrowStrokeWidth;
               ctx.strokeStyle = baseColor;
               ctx.stroke();
 
               // Arrowhead
-              const headLength = Math.max(6, lineWidth * 0.6);
               const angle = Math.atan2(ny, nx);
               const leftX = ex - headLength * Math.cos(angle - Math.PI / 6);
               const leftY = ey - headLength * Math.sin(angle - Math.PI / 6);
@@ -1464,10 +1475,11 @@
               ctx.lineTo(leftX, leftY);
               ctx.moveTo(ex, ey);
               ctx.lineTo(rightX, rightY);
+              ctx.lineWidth = arrowStrokeWidth;
               ctx.stroke();
 
               // Direction cone for this arrow
-              drawDirectionCone(cx, cy, nx, ny, arrowLength, baseColor);
+              drawDirectionCone(sx, sy, nx, ny, arrowLength, baseColor);
             }
           }
         }
