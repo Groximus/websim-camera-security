@@ -1307,6 +1307,32 @@
     return Math.sqrt(ddx * ddx + ddy * ddy);
   }
 
+  function drawDirectionCone(cx, cy, dirX, dirY, arrowLength, baseColor) {
+    const len = arrowLength * 1.2;
+    if (!len || !isFinite(len)) return;
+
+    const angle = Math.atan2(dirY, dirX);
+    const half = (directionThresholdDegrees * Math.PI) / 180;
+
+    // If threshold is 0, no visible cone needed
+    if (half <= 0) return;
+
+    const startAngle = angle - half;
+    const endAngle = angle + half;
+    const radius = len;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, radius, startAngle, endAngle);
+    ctx.closePath();
+    ctx.strokeStyle = baseColor;
+    ctx.lineWidth = Math.max(1, lineWidth * 0.25);
+    ctx.globalAlpha = 0.4;
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function drawLinesIfAny() {
     if (lineSegments && lineSegments.length > 0) {
       lineSegments.forEach((segment, index) => {
@@ -1379,6 +1405,9 @@
               ctx.moveTo(exLeft, eyLeft);
               ctx.lineTo(rightXLeft, rightYLeft);
               ctx.stroke();
+
+              // Direction cone for left arrow
+              drawDirectionCone(cx, cy, nxLeft, nyLeft, arrowLength, baseColor);
               
               // Right arrow
               const nxRight = uy;
@@ -1403,6 +1432,9 @@
               ctx.moveTo(exRight, eyRight);
               ctx.lineTo(rightXRight, rightYRight);
               ctx.stroke();
+
+              // Direction cone for right arrow
+              drawDirectionCone(cx, cy, nxRight, nyRight, arrowLength, baseColor);
             } else {
               // Single arrow for left or right
               const nx = tool.side === "right" ? uy : -uy;
@@ -1433,6 +1465,9 @@
               ctx.moveTo(ex, ey);
               ctx.lineTo(rightX, rightY);
               ctx.stroke();
+
+              // Direction cone for this arrow
+              drawDirectionCone(cx, cy, nx, ny, arrowLength, baseColor);
             }
           }
         }
