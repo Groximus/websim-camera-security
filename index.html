@@ -349,24 +349,6 @@
   #toggle-ui-btn:active {
     background: rgba(80, 80, 80, 0.95);
   }
-
-  #rotate-video-btn {
-    position: fixed;
-    bottom: 10px;
-    right: 110px;
-    padding: 6px 10px;
-    font-size: 12px;
-    border-radius: 6px;
-    border: none;
-    background: rgba(40, 40, 40, 0.95);
-    color: #fff;
-    cursor: pointer;
-    z-index: 10;
-  }
-
-  #rotate-video-btn:active {
-    background: rgba(80, 80, 80, 0.95);
-  }
   </style>
 </head>
 <body>
@@ -530,7 +512,6 @@
       <button id="youtube-live-btn" type="button">YouTube live</button>
     </div>
     <div id="manual-count-controls"></div>
-    <button id="rotate-video-btn" type="button">Rotate video</button>
     <button id="toggle-ui-btn" type="button">Hide controls</button>
   </div>
   <script type="module">
@@ -554,7 +535,6 @@
   const youtubeLiveBtn = document.getElementById("youtube-live-btn");
   const youtubeFrame = document.getElementById("youtube-frame");
   const toggleUiBtn = document.getElementById("toggle-ui-btn");
-  const rotateVideoBtn = document.getElementById("rotate-video-btn");
 
   let model = null;
   let stream = null;
@@ -1044,11 +1024,23 @@
     anyBtn.className = "line-side-toggle-btn";
     anyBtn.textContent = "Any direction";
 
+    const inOutLBtn = document.createElement("button");
+    inOutLBtn.type = "button";
+    inOutLBtn.className = "line-side-toggle-btn";
+    inOutLBtn.textContent = "In / Out L";
+
+    const inOutRBtn = document.createElement("button");
+    inOutRBtn.type = "button";
+    inOutRBtn.className = "line-side-toggle-btn";
+    inOutRBtn.textContent = "In / Out R";
+
     const updateActive = () => {
       leftBtn.classList.remove("active");
       rightBtn.classList.remove("active");
       bothBtn.classList.remove("active");
       anyBtn.classList.remove("active");
+      inOutLBtn.classList.remove("active");
+      inOutRBtn.classList.remove("active");
       
       if (tool.side === "left") {
         leftBtn.classList.add("active");
@@ -1058,6 +1050,10 @@
         bothBtn.classList.add("active");
       } else if (tool.side === "any") {
         anyBtn.classList.add("active");
+      } else if (tool.side === "inOutL") {
+        inOutLBtn.classList.add("active");
+      } else if (tool.side === "inOutR") {
+        inOutRBtn.classList.add("active");
       }
     };
 
@@ -1081,6 +1077,16 @@
       updateActive();
     });
 
+    inOutLBtn.addEventListener("click", () => {
+      tool.side = "inOutL";
+      updateActive();
+    });
+
+    inOutRBtn.addEventListener("click", () => {
+      tool.side = "inOutR";
+      updateActive();
+    });
+
     updateActive();
     wrapper.appendChild(label);
     wrapper.appendChild(editBtn);
@@ -1088,6 +1094,8 @@
     wrapper.appendChild(rightBtn);
     wrapper.appendChild(bothBtn);
     wrapper.appendChild(anyBtn);
+    wrapper.appendChild(inOutLBtn);
+    wrapper.appendChild(inOutRBtn);
     container.appendChild(wrapper);
     lineSideControls.set(tool.id, { wrapper, labelEl: label });
   }
@@ -1453,9 +1461,9 @@
               ctx.lineWidth = arrowStrokeWidth;
               ctx.strokeStyle = baseColor;
               ctx.stroke();
-            } else if (tool.side === "both") {
+            } else if (tool.side === "both" || tool.side === "inOutL" || tool.side === "inOutR") {
               // Draw arrows on both sides from the border of the line
-              // Left arrow
+              // Left arrow (normal to the left of line direction)
               const nxLeft = -uy;
               const nyLeft = ux;
               const sxLeft = cx + nxLeft * edgeOffset;
@@ -1463,11 +1471,40 @@
               const exLeft = sxLeft + nxLeft * arrowLength;
               const eyLeft = syLeft + nyLeft * arrowLength;
 
+              // Right arrow (normal to the right of line direction)
+              const nxRight = uy;
+              const nyRight = -ux;
+              const sxRight = cx + nxRight * edgeOffset;
+              const syRight = cy + nyRight * edgeOffset;
+              const exRight = sxRight + nxRight * arrowLength;
+              const eyRight = syRight + nyRight * arrowLength;
+
+              // Decide which side is +1 (green) and which is -1 (red) for In/Out modes
+              const plusColor = baseColor;
+              const minusColor = "#ff4040";
+              const leftColor =
+                tool.side === "inOutR" ? minusColor : plusColor; // In/OutR => right is +
+              const rightColor =
+                tool.side === "inOutR" ? plusColor : plusColor && tool.side === "inOutL" ? minusColor : plusColor;
+
+              // For "both" both arrows are base color, no negative count
+              const leftStrokeColor =
+                tool.side === "both" ? baseColor : leftColor;
+              const rightStrokeColor =
+                tool.side === "both"
+                  ? baseColor
+                  : tool.side === "inOutR"
+                  ? plusColor
+                  : tool.side === "inOutL"
+                  ? minusColor
+                  : baseColor;
+
+              // Left arrow
               ctx.beginPath();
               ctx.moveTo(sxLeft, syLeft);
               ctx.lineTo(exLeft, eyLeft);
               ctx.lineWidth = arrowStrokeWidth;
-              ctx.strokeStyle = baseColor;
+              ctx.strokeStyle = leftStrokeColor;
               ctx.stroke();
 
               const angleLeft = Math.atan2(nyLeft, nxLeft);
@@ -1485,21 +1522,21 @@
               ctx.stroke();
 
               // Direction cone for left arrow
-              drawDirectionCone(sxLeft, syLeft, nxLeft, nyLeft, arrowLength, baseColor);
+              drawDirectionCone(
+                sxLeft,
+                syLeft,
+                nxLeft,
+                nyLeft,
+                arrowLength,
+                leftStrokeColor
+              );
 
               // Right arrow
-              const nxRight = uy;
-              const nyRight = -ux;
-              const sxRight = cx + nxRight * edgeOffset;
-              const syRight = cy + nyRight * edgeOffset;
-              const exRight = sxRight + nxRight * arrowLength;
-              const eyRight = syRight + nyRight * arrowLength;
-
               ctx.beginPath();
               ctx.moveTo(sxRight, syRight);
               ctx.lineTo(exRight, eyRight);
               ctx.lineWidth = arrowStrokeWidth;
-              ctx.strokeStyle = baseColor;
+              ctx.strokeStyle = rightStrokeColor;
               ctx.stroke();
 
               const angleRight = Math.atan2(nyRight, nxRight);
@@ -1517,7 +1554,14 @@
               ctx.stroke();
 
               // Direction cone for right arrow
-              drawDirectionCone(sxRight, syRight, nxRight, nyRight, arrowLength, baseColor);
+              drawDirectionCone(
+                sxRight,
+                syRight,
+                nxRight,
+                nyRight,
+                arrowLength,
+                rightStrokeColor
+              );
             } else {
               // Single arrow for left or right, starting at the border of the line
               const nx = tool.side === "right" ? uy : -uy;
@@ -1727,7 +1771,7 @@
     const dotsToDraw = dotTracker.getRenderableDots(nowTime, dotPersistenceMs);
 
     // Precompute line direction normals per tool (based on first segment) for side-aware counting
-    const toolNormals = new Map();
+    const toolDirections = new Map();
     lineTools.forEach((tool) => {
       const seg = lineSegments.find((s) => s.toolId === tool.id);
       if (!seg) return;
@@ -1737,22 +1781,38 @@
       if (len <= 1e-3) return;
       const ux = dx / len;
       const uy = dy / len;
-      
-      // Skip computing normal for "any" mode; for "both" use left normal
-      let nx, ny;
+
+      // Left and right normals to the line
+      const nLeft = { x: -uy, y: ux };
+      const nRight = { x: uy, y: -ux };
+
       if (tool.side === "any") {
-        // No normal needed for "any" mode, skip this tool
-        return;
+        toolDirections.set(tool.id, { mode: "any", plus: null, minus: null });
+      } else if (tool.side === "left") {
+        toolDirections.set(tool.id, { mode: "left", plus: nLeft, minus: null });
+      } else if (tool.side === "right") {
+        toolDirections.set(tool.id, { mode: "right", plus: nRight, minus: null });
       } else if (tool.side === "both") {
-        // Use left normal for "both" mode
-        nx = -uy;
-        ny = ux;
-      } else {
-        // Left normal is (-uy, ux), right normal is (uy, -ux)
-        nx = tool.side === "right" ? uy : -uy;
-        ny = tool.side === "right" ? -ux : ux;
+        toolDirections.set(tool.id, {
+          mode: "both",
+          plus: nLeft, // use left normal, but treat both sides as positive in logic
+          minus: nRight
+        });
+      } else if (tool.side === "inOutL") {
+        // Left side is +1, right side is -1
+        toolDirections.set(tool.id, {
+          mode: "inOutL",
+          plus: nLeft,
+          minus: nRight
+        });
+      } else if (tool.side === "inOutR") {
+        // Right side is +1, left side is -1
+        toolDirections.set(tool.id, {
+          mode: "inOutR",
+          plus: nRight,
+          minus: nLeft
+        });
       }
-      toolNormals.set(tool.id, { x: nx, y: ny });
     });
 
     // Map of person movement direction vectors (normalized) by id
@@ -1946,7 +2006,8 @@
 
             if (now - lastTime >= lineCooldownMs && movedEnough) {
               tool.personsOnLine.add(presenceKey);
-              tool.crossings += 1;
+              const deltaCount = matchMinus ? -1 : 1;
+              tool.crossings += deltaCount;
               tool.lastCountTimeById.set(id, now);
 
               const areaSize = radius * detectionSquareMultiplier;
@@ -2460,16 +2521,6 @@
         update();
       });
       update();
-
-      if (rotateVideoBtn) {
-        rotateVideoBtn.addEventListener("click", () => {
-          const current = Number.isFinite(rotationDegrees) ? rotationDegrees : 0;
-          const next = (current + 90) % 360;
-          rotationInput.value = String(next);
-          const event = new Event("input", { bubbles: true });
-          rotationInput.dispatchEvent(event);
-        });
-      }
     }
 
     if (resetCounterBtn) {
