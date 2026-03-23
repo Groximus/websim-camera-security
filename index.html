@@ -61,6 +61,13 @@
     background: #000;
   }
 
+  #camera-container.fullscreen {
+    max-width: none;
+    margin-top: 0;
+    height: 100vh;
+    border-radius: 0;
+  }
+
   #video,
   #overlay {
     position: absolute;
@@ -522,6 +529,7 @@
 
   const video = document.getElementById("video");
   const overlay = document.getElementById("overlay");
+  const cameraContainer = document.getElementById("camera-container");
   const ctx = overlay.getContext("2d", { willReadFrequently: false });
 
   // Reused offscreen canvas for detection preprocessing (avoids reallocating every frame)
@@ -2758,6 +2766,9 @@
         }
         if (topButtons) {
           topButtons.classList.toggle("hidden", uiHidden);
+        }
+        if (cameraContainer) {
+          cameraContainer.classList.toggle("fullscreen", uiHidden);
         }
 
         toggleUiBtn.textContent = uiHidden ? "Show controls" : "Hide controls";
