@@ -532,6 +532,28 @@
   const cameraContainer = document.getElementById("camera-container");
   const ctx = overlay.getContext("2d", { willReadFrequently: false });
 
+  // Centralized configuration for all UI-controlled numeric parameters
+  const SLIDER_CONFIG = {
+    purpleSize:        { min: 0,   max: 50,  step: 0.1,  default: 25 },
+    lineWidth:         { min: 0,   max: 200, step: 1,    default: 12 },
+    dotSize:           { min: 0,   max: 20,  step: 0.1,  default: 3.5 },
+    squareSize:        { min: 0,   max: 30,  step: 0.1,  default: 4 },
+    detectionDuration: { min: 0,   max: 30,  step: 0.1,  default: 3 },   // seconds
+    purpleDuration:    { min: 0,   max: 30,  step: 0.1,  default: 5 },   // seconds
+    lineCooldown:      { min: 0,   max: 30,  step: 0.1,  default: 2 },   // seconds
+    detectionThreshold:{ min: 0,   max: 0.9, step: 0.01, default: 0.05 },
+    maxDetections:     { min: 0,   max: 50,  step: 1,    default: 30 },
+    contrastFactor:    { min: 0,   max: 2,   step: 0.05, default: 1.3 },
+    brightnessFactor:  { min: 0,   max: 2,   step: 0.05, default: 1.15 },
+    tickRate:          { min: 0,   max: 500, step: 1,    default: 50 },  // ms
+    dotPersistence:    { min: 0,   max: 5000,step: 50,   default: 2000 },// ms
+    dotHistoryLength:  { min: 0,   max: 50,  step: 1,    default: 10 },
+    dotHistorySmoothing:{min: 0,   max: 3,   step: 0.05, default: 1 },
+    directionHistoryLength:{min:0, max: 200, step: 1,    default: 20 },
+    directionThreshold:{ min: 0,   max: 360, step: 1,    default: 45 },  // degrees
+    rotation:          { min: 0,   max: 720, step: 1,    default: 0 }    // degrees
+  };
+
   // Reused offscreen canvas for detection preprocessing (avoids reallocating every frame)
   const preprocCanvas = document.createElement("canvas");
   const preprocCtx = preprocCanvas.getContext("2d", { willReadFrequently: true });
@@ -773,35 +795,35 @@
 
    // Dot interpolation and persistence
   const dotTracker = new DotTracker();
-  let dotPersistenceMs = 2000; // how long to keep dots visible after last detection
-  let dotHistoryLength = 10; // how many previous detections to use for smoothing
-  let dotHistorySmoothing = 1; // strength of historical influence (0..3)
-  let directionHistoryLength = 20; // how many recent updates to use for direction arrow
-  let directionThresholdDegrees = 45; // angular tolerance between person and line directions
-  let rotationDegrees = 0; // rotation angle for squares in degrees
+  let dotPersistenceMs = SLIDER_CONFIG.dotPersistence.default; // how long to keep dots visible after last detection
+  let dotHistoryLength = SLIDER_CONFIG.dotHistoryLength.default; // how many previous detections to use for smoothing
+  let dotHistorySmoothing = SLIDER_CONFIG.dotHistorySmoothing.default; // strength of historical influence (0..3)
+  let directionHistoryLength = SLIDER_CONFIG.directionHistoryLength.default; // how many recent updates to use for direction arrow
+  let directionThresholdDegrees = SLIDER_CONFIG.directionThreshold.default; // angular tolerance between person and line directions
+  let rotationDegrees = SLIDER_CONFIG.rotation.default; // rotation angle for squares in degrees
   dotTracker.setHistoryConfig(dotHistoryLength, dotHistorySmoothing);
 
    // Durations & cooldown (global for all tools)
-  let detectionDurationMs = 3000; // ms the blue "no count" square stays active
-  let purpleRegionDurationMs = 5000; // ms the purple ID region stays after last seen
-  let lineCooldownMs = 2000; // ms cooldown between counts per ID
+  let detectionDurationMs = SLIDER_CONFIG.detectionDuration.default * 1000; // ms the blue "no count" square stays active
+  let purpleRegionDurationMs = SLIDER_CONFIG.purpleDuration.default * 1000; // ms the purple ID region stays after last seen
+  let lineCooldownMs = SLIDER_CONFIG.lineCooldown.default * 1000; // ms cooldown between counts per ID
 
    // Detection tuning parameters
-  let detectionThreshold = 0.05; // minimum score for person detection
-  let maxDetections = 30; // maximum number of detections per frame
-  let contrastFactor = 1.3; // contrast enhancement factor
-  let brightnessFactor = 1.15; // brightness enhancement factor
+  let detectionThreshold = SLIDER_CONFIG.detectionThreshold.default; // minimum score for person detection
+  let maxDetections = SLIDER_CONFIG.maxDetections.default; // maximum number of detections per frame
+  let contrastFactor = SLIDER_CONFIG.contrastFactor.default; // contrast enhancement factor
+  let brightnessFactor = SLIDER_CONFIG.brightnessFactor.default; // brightness enhancement factor
 
    // Detection tick rate (ms between detection runs)
-  let detectionIntervalMs = 50;
+  let detectionIntervalMs = SLIDER_CONFIG.tickRate.default;
   let lastDetectionTime = 0;
   let lastFrameTime = 0;
 
   // UI-controlled sizing parameters
-  let purpleSizeMultiplier = 25; // controls purple rectangle size
-  let lineWidth = 12; // controls main line width
-  let dotSizeMultiplier = 3.5; // controls dot radius scaling
-  let detectionSquareMultiplier = 4; // controls blue "no count" square size
+  let purpleSizeMultiplier = SLIDER_CONFIG.purpleSize.default; // controls purple rectangle size
+  let lineWidth = SLIDER_CONFIG.lineWidth.default; // controls main line width
+  let dotSizeMultiplier = SLIDER_CONFIG.dotSize.default; // controls dot radius scaling
+  let detectionSquareMultiplier = SLIDER_CONFIG.squareSize.default; // controls blue "no count" square size
 
   function stopMediaStream(s) {
     if (!s) return;
@@ -2424,6 +2446,13 @@
     const rotationValueEl = document.getElementById("rotation-value");
 
     if (purpleSizeInput) {
+      // Initialize from centralized configuration
+      const cfg = SLIDER_CONFIG.purpleSize;
+      purpleSizeInput.min = cfg.min;
+      purpleSizeInput.max = cfg.max;
+      purpleSizeInput.step = cfg.step;
+      purpleSizeInput.value = cfg.default;
+
       const update = () => {
         if (purpleSizeValueEl)
           purpleSizeValueEl.textContent = purpleSizeInput.value;
@@ -2437,6 +2466,12 @@
     }
 
     if (lineWidthInput) {
+      const cfg = SLIDER_CONFIG.lineWidth;
+      lineWidthInput.min = cfg.min;
+      lineWidthInput.max = cfg.max;
+      lineWidthInput.step = cfg.step;
+      lineWidthInput.value = cfg.default;
+
       const update = () => {
         if (lineWidthValueEl) lineWidthValueEl.textContent = lineWidthInput.value;
       };
@@ -2448,6 +2483,12 @@
     }
 
     if (dotSizeInput) {
+      const cfg = SLIDER_CONFIG.dotSize;
+      dotSizeInput.min = cfg.min;
+      dotSizeInput.max = cfg.max;
+      dotSizeInput.step = cfg.step;
+      dotSizeInput.value = cfg.default;
+
       const update = () => {
         if (dotSizeValueEl) dotSizeValueEl.textContent = dotSizeInput.value;
       };
@@ -2459,6 +2500,12 @@
     }
 
     if (squareSizeInput) {
+      const cfg = SLIDER_CONFIG.squareSize;
+      squareSizeInput.min = cfg.min;
+      squareSizeInput.max = cfg.max;
+      squareSizeInput.step = cfg.step;
+      squareSizeInput.value = cfg.default;
+
       const update = () => {
         if (squareSizeValueEl)
           squareSizeValueEl.textContent = squareSizeInput.value;
@@ -2472,6 +2519,12 @@
     }
 
     if (detectionDurationInput) {
+      const cfg = SLIDER_CONFIG.detectionDuration;
+      detectionDurationInput.min = cfg.min;
+      detectionDurationInput.max = cfg.max;
+      detectionDurationInput.step = cfg.step;
+      detectionDurationInput.value = cfg.default;
+
       const update = () => {
         if (detectionDurationValueEl)
           detectionDurationValueEl.textContent =
@@ -2486,6 +2539,12 @@
     }
 
     if (purpleDurationInput) {
+      const cfg = SLIDER_CONFIG.purpleDuration;
+      purpleDurationInput.min = cfg.min;
+      purpleDurationInput.max = cfg.max;
+      purpleDurationInput.step = cfg.step;
+      purpleDurationInput.value = cfg.default;
+
       const update = () => {
         if (purpleDurationValueEl)
           purpleDurationValueEl.textContent = purpleDurationInput.value;
@@ -2499,6 +2558,12 @@
     }
 
     if (lineCooldownInput) {
+      const cfg = SLIDER_CONFIG.lineCooldown;
+      lineCooldownInput.min = cfg.min;
+      lineCooldownInput.max = cfg.max;
+      lineCooldownInput.step = cfg.step;
+      lineCooldownInput.value = cfg.default;
+
       const update = () => {
         if (lineCooldownValueEl)
           lineCooldownValueEl.textContent = lineCooldownInput.value;
@@ -2511,6 +2576,12 @@
     }
 
     if (detectionThresholdInput) {
+      const cfg = SLIDER_CONFIG.detectionThreshold;
+      detectionThresholdInput.min = cfg.min;
+      detectionThresholdInput.max = cfg.max;
+      detectionThresholdInput.step = cfg.step;
+      detectionThresholdInput.value = cfg.default;
+
       const update = () => {
         if (detectionThresholdValueEl)
           detectionThresholdValueEl.textContent =
@@ -2525,6 +2596,12 @@
     }
 
     if (maxDetectionsInput) {
+      const cfg = SLIDER_CONFIG.maxDetections;
+      maxDetectionsInput.min = cfg.min;
+      maxDetectionsInput.max = cfg.max;
+      maxDetectionsInput.step = cfg.step;
+      maxDetectionsInput.value = cfg.default;
+
       const update = () => {
         if (maxDetectionsValueEl)
           maxDetectionsValueEl.textContent = maxDetectionsInput.value;
@@ -2538,6 +2615,12 @@
     }
 
     if (contrastFactorInput) {
+      const cfg = SLIDER_CONFIG.contrastFactor;
+      contrastFactorInput.min = cfg.min;
+      contrastFactorInput.max = cfg.max;
+      contrastFactorInput.step = cfg.step;
+      contrastFactorInput.value = cfg.default;
+
       const update = () => {
         if (contrastFactorValueEl)
           contrastFactorValueEl.textContent =
@@ -2552,6 +2635,12 @@
     }
 
     if (brightnessFactorInput) {
+      const cfg = SLIDER_CONFIG.brightnessFactor;
+      brightnessFactorInput.min = cfg.min;
+      brightnessFactorInput.max = cfg.max;
+      brightnessFactorInput.step = cfg.step;
+      brightnessFactorInput.value = cfg.default;
+
       const update = () => {
         if (brightnessFactorValueEl)
           brightnessFactorValueEl.textContent =
@@ -2566,6 +2655,12 @@
     }
 
     if (tickRateInput) {
+      const cfg = SLIDER_CONFIG.tickRate;
+      tickRateInput.min = cfg.min;
+      tickRateInput.max = cfg.max;
+      tickRateInput.step = cfg.step;
+      tickRateInput.value = cfg.default;
+
       const update = () => {
         const val = parseInt(tickRateInput.value, 10);
         if (tickRateValueEl) tickRateValueEl.textContent = `${val}`;
@@ -2578,6 +2673,12 @@
     }
 
     if (dotPersistenceInput) {
+      const cfg = SLIDER_CONFIG.dotPersistence;
+      dotPersistenceInput.min = cfg.min;
+      dotPersistenceInput.max = cfg.max;
+      dotPersistenceInput.step = cfg.step;
+      dotPersistenceInput.value = cfg.default;
+
       const update = () => {
         const val = parseInt(dotPersistenceInput.value, 10);
         if (dotPersistenceValueEl) dotPersistenceValueEl.textContent = `${val}`;
@@ -2590,6 +2691,12 @@
     }
 
     if (dotHistoryLengthInput) {
+      const cfg = SLIDER_CONFIG.dotHistoryLength;
+      dotHistoryLengthInput.min = cfg.min;
+      dotHistoryLengthInput.max = cfg.max;
+      dotHistoryLengthInput.step = cfg.step;
+      dotHistoryLengthInput.value = cfg.default;
+
       const update = () => {
         const val = parseInt(dotHistoryLengthInput.value, 10);
         const safeVal = Number.isFinite(val) ? Math.max(0, Math.min(50, val)) : dotHistoryLength;
@@ -2604,6 +2711,12 @@
     }
 
     if (dotHistorySmoothingInput) {
+      const cfg = SLIDER_CONFIG.dotHistorySmoothing;
+      dotHistorySmoothingInput.min = cfg.min;
+      dotHistorySmoothingInput.max = cfg.max;
+      dotHistorySmoothingInput.step = cfg.step;
+      dotHistorySmoothingInput.value = cfg.default;
+
       const update = () => {
         const raw = parseFloat(dotHistorySmoothingInput.value);
         const safeVal = Number.isFinite(raw) ? Math.max(0, Math.min(3, raw)) : dotHistorySmoothing;
@@ -2619,6 +2732,12 @@
     }
 
     if (directionHistoryLengthInput) {
+      const cfg = SLIDER_CONFIG.directionHistoryLength;
+      directionHistoryLengthInput.min = cfg.min;
+      directionHistoryLengthInput.max = cfg.max;
+      directionHistoryLengthInput.step = cfg.step;
+      directionHistoryLengthInput.value = cfg.default;
+
       const update = () => {
         const val = parseInt(directionHistoryLengthInput.value, 10);
         const safeVal = Number.isFinite(val)
@@ -2636,6 +2755,12 @@
     }
 
     if (directionThresholdInput) {
+      const cfg = SLIDER_CONFIG.directionThreshold;
+      directionThresholdInput.min = cfg.min;
+      directionThresholdInput.max = cfg.max;
+      directionThresholdInput.step = cfg.step;
+      directionThresholdInput.value = cfg.default;
+
       const update = () => {
         const val = parseInt(directionThresholdInput.value, 10);
         const safeVal = Number.isFinite(val)
@@ -2653,6 +2778,12 @@
     }
 
     if (rotationInput) {
+      const cfg = SLIDER_CONFIG.rotation;
+      rotationInput.min = cfg.min;
+      rotationInput.max = cfg.max;
+      rotationInput.step = cfg.step;
+      rotationInput.value = cfg.default;
+
       const update = () => {
         const val = parseInt(rotationInput.value, 10);
         rotationDegrees = Number.isFinite(val) ? val : 0;
