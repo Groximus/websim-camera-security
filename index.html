@@ -551,6 +551,8 @@
   let linePoints = [];
   let lineSegments = []; // array of { p1: {x,y}, p2: {x,y}, toolId }
   let hoveredLine = { index: -1, toolId: null };
+  let draggingEndpoint = null; // { segmentIndex, point: 'p1' | 'p2' }
+  let hoveredEndpoint = null; // { segmentIndex, point: 'p1' | 'p2' }
   const toolButtons = new Map();
   const lineSideControls = new Map();
   const manualCountControls = new Map();
@@ -1273,17 +1275,68 @@
     );
 
     overlay.addEventListener("mousemove", (evt) => {
+      const point = getCanvasCoordinates(evt);
+      if (!point) return;
+      const { x, y } = point;
+
+      // Handle endpoint dragging
+      if (draggingEndpoint) {
+        const seg = lineSegments[draggingEndpoint.segmentIndex];
+        if (seg) {
+          if (draggingEndpoint.point === 'p1') {
+            seg.p1.x = x;
+            seg.p1.y = y;
+          } else {
+            seg.p2.x = x;
+            seg.p2.y = y;
+          }
+          const tool = lineTools.find((t) => t.id === seg.toolId);
+          if (tool) {
+            tool.personsOnLine.clear();
+          }
+        }
+        return;
+      }
+
+      // Check for endpoint hover (only for active tool's lines)
+      const endpointRadius = Math.max(6, lineWidth * 0.7);
+      let foundEndpoint = null;
+      
+      for (let i = 0; i < lineSegments.length; i++) {
+        const seg = lineSegments[i];
+        if (seg.toolId !== activeToolId) continue;
+        
+        const d1 = Math.hypot(x - seg.p1.x, y - seg.p1.y);
+        if (d1 <= endpointRadius * 1.5) {
+          foundEndpoint = { segmentIndex: i, point: 'p1' };
+          break;
+        }
+        
+        const d2 = Math.hypot(x - seg.p2.x, y - seg.p2.y);
+        if (d2 <= endpointRadius * 1.5) {
+          foundEndpoint = { segmentIndex: i, point: 'p2' };
+          break;
+        }
+      }
+      
+      hoveredEndpoint = foundEndpoint;
+      if (foundEndpoint) {
+        overlay.style.cursor = 'grab';
+        return;
+      }
+
+      // Handle erase tool hover
       if (!eraseToolActive || lineSegments.length === 0) {
         if (hoveredLine.index !== -1) {
           hoveredLine.index = -1;
           hoveredLine.toolId = null;
         }
+        if (!lineToolActive && !eraseToolActive) {
+          overlay.style.cursor = 'default';
+        }
         return;
       }
-      const point = getCanvasCoordinates(evt);
-      if (!point) return;
 
-      const { x, y } = point;
       let nearestIndex = -1;
       let nearestDist = Infinity;
 
@@ -1310,6 +1363,50 @@
       } else {
         hoveredLine.index = -1;
         hoveredLine.toolId = null;
+      }
+    });
+
+    overlay.addEventListener("mousedown", (evt) => {
+      if (hoveredEndpoint && !lineToolActive && !eraseToolActive) {
+        evt.preventDefault();
+        draggingEndpoint = hoveredEndpoint;
+        overlay.style.cursor = 'grabbing';
+      }
+    });
+
+    overlay.addEventListener("mouseup", () => {
+      if (draggingEndpoint) {
+        draggingEndpoint = null;
+        overlay.style.cursor = hoveredEndpoint ? 'grab' : 'default';
+      }
+    });
+
+    overlay.addEventListener("touchmove", (evt) => {
+      if (!draggingEndpoint) return;
+      evt.preventDefault();
+      
+      const point = getCanvasCoordinates(evt);
+      if (!point) return;
+      
+      const seg = lineSegments[draggingEndpoint.segmentIndex];
+      if (seg) {
+        if (draggingEndpoint.point === 'p1') {
+          seg.p1.x = point.x;
+          seg.p1.y = point.y;
+        } else {
+          seg.p2.x = point.x;
+          seg.p2.y = point.y;
+        }
+        const tool = lineTools.find((t) => t.id === seg.toolId);
+        if (tool) {
+          tool.personsOnLine.clear();
+        }
+      }
+    }, { passive: false });
+
+    overlay.addEventListener("touchend", () => {
+      if (draggingEndpoint) {
+        draggingEndpoint = null;
       }
     });
   }
@@ -1416,6 +1513,9 @@
   }
 
   function drawLinesIfAny() {
+    const dpr = window.devicePixelRatio || 1;
+    const endpointRadius = Math.max(6, lineWidth * 0.7);
+    
     if (lineSegments && lineSegments.length > 0) {
       lineSegments.forEach((segment, index) => {
         const { p1, p2, toolId } = segment;
@@ -1600,6 +1700,34 @@
               drawDirectionCone(sx, sy, nx, ny, arrowLength, baseColor);
             }
           }
+        }
+        
+        // Draw endpoint circles for this line if the active tool matches
+        const tool = lineTools.find((t) => t.id === toolId);
+        if (tool && activeToolId === toolId) {
+          const baseColor = tool.color;
+          
+          // Draw p1 endpoint
+          ctx.beginPath();
+          ctx.arc(p1.x, p1.y, endpointRadius, 0, Math.PI * 2);
+          ctx.fillStyle = hoveredEndpoint && hoveredEndpoint.segmentIndex === index && hoveredEndpoint.point === 'p1'
+            ? 'rgba(220, 120, 255, 0.9)'
+            : 'rgba(180, 80, 255, 0.7)';
+          ctx.fill();
+          ctx.lineWidth = 2 * dpr;
+          ctx.strokeStyle = baseColor;
+          ctx.stroke();
+          
+          // Draw p2 endpoint
+          ctx.beginPath();
+          ctx.arc(p2.x, p2.y, endpointRadius, 0, Math.PI * 2);
+          ctx.fillStyle = hoveredEndpoint && hoveredEndpoint.segmentIndex === index && hoveredEndpoint.point === 'p2'
+            ? 'rgba(220, 120, 255, 0.9)'
+            : 'rgba(180, 80, 255, 0.7)';
+          ctx.fill();
+          ctx.lineWidth = 2 * dpr;
+          ctx.strokeStyle = baseColor;
+          ctx.stroke();
         }
       });
     }
