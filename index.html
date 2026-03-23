@@ -156,7 +156,7 @@
     opacity: 0.8;
     font-variant-numeric: tabular-nums;
     text-decoration: underline;
-    cursor: text;
+    cursor: pointer;
   }
 
   .control-group input[type="range"] {
@@ -2284,134 +2284,6 @@
     const directionThresholdValueEl = document.getElementById("direction-threshold-value");
     const rotationValueEl = document.getElementById("rotation-value");
 
-    // Allow direct numeric editing of slider values (ignoring slider min/max)
-    function setupEditableSliderValue(spanEl, type) {
-      if (!spanEl) return;
-
-      const finishEdit = () => {
-        spanEl.contentEditable = "false";
-        spanEl.blur();
-      };
-
-      spanEl.addEventListener("click", (e) => {
-        e.stopPropagation();
-        spanEl.contentEditable = "true";
-        const range = document.createRange();
-        range.selectNodeContents(spanEl);
-        const sel = window.getSelection();
-        sel.removeAllRanges();
-        sel.addRange(range);
-      });
-
-      spanEl.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          applyEdit();
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          finishEdit();
-        }
-      });
-
-      spanEl.addEventListener("blur", () => {
-        applyEdit();
-      });
-
-      function applyEdit() {
-        const raw = spanEl.textContent.trim();
-        if (!raw) {
-          finishEdit();
-          return;
-        }
-        const num = parseFloat(raw);
-        if (!Number.isFinite(num)) {
-          finishEdit();
-          return;
-        }
-
-        switch (type) {
-          case "purple-size":
-            purpleSizeMultiplier = num;
-            spanEl.textContent = String(num);
-            break;
-          case "line-width":
-            lineWidth = num;
-            spanEl.textContent = String(num);
-            break;
-          case "dot-size":
-            dotSizeMultiplier = num;
-            spanEl.textContent = String(num);
-            break;
-          case "square-size":
-            detectionSquareMultiplier = num;
-            spanEl.textContent = String(num);
-            break;
-          case "detection-duration":
-            detectionDurationMs = num * 1000;
-            spanEl.textContent = String(num);
-            break;
-          case "purple-duration":
-            purpleRegionDurationMs = num * 1000;
-            spanEl.textContent = String(num);
-            break;
-          case "line-cooldown":
-            lineCooldownMs = num * 1000;
-            spanEl.textContent = String(num);
-            break;
-          case "detection-threshold":
-            detectionThreshold = num;
-            spanEl.textContent = num.toFixed(2);
-            break;
-          case "max-detections":
-            maxDetections = Math.round(num);
-            spanEl.textContent = String(maxDetections);
-            break;
-          case "contrast-factor":
-            contrastFactor = num;
-            spanEl.textContent = num.toFixed(2);
-            break;
-          case "brightness-factor":
-            brightnessFactor = num;
-            spanEl.textContent = num.toFixed(2);
-            break;
-          case "tick-rate":
-            detectionIntervalMs = num;
-            spanEl.textContent = String(num);
-            break;
-          case "dot-persistence":
-            dotPersistenceMs = num;
-            spanEl.textContent = String(num);
-            break;
-          case "dot-history-length":
-            dotHistoryLength = Math.round(num);
-            spanEl.textContent = String(dotHistoryLength);
-            dotTracker.setHistoryConfig(dotHistoryLength, dotHistorySmoothing);
-            break;
-          case "dot-history-smoothing":
-            dotHistorySmoothing = num;
-            spanEl.textContent = num.toFixed(2);
-            dotTracker.setHistoryConfig(dotHistoryLength, dotHistorySmoothing);
-            break;
-          case "direction-history-length":
-            directionHistoryLength = Math.round(num);
-            spanEl.textContent = String(directionHistoryLength);
-            break;
-          case "direction-threshold":
-            directionThresholdDegrees = num;
-            spanEl.textContent = `${num}°`;
-            break;
-          case "rotation":
-            rotationDegrees = num;
-            spanEl.textContent = `${rotationDegrees}°`;
-            break;
-          default:
-            break;
-        }
-
-        finishEdit();
-      }
-    }
-
     if (purpleSizeInput) {
       const update = () => {
         if (purpleSizeValueEl)
@@ -2653,25 +2525,70 @@
       update();
     }
 
-    // Enable direct numeric editing for each displayed value
-    setupEditableSliderValue(purpleSizeValueEl, "purple-size");
-    setupEditableSliderValue(lineWidthValueEl, "line-width");
-    setupEditableSliderValue(dotSizeValueEl, "dot-size");
-    setupEditableSliderValue(squareSizeValueEl, "square-size");
-    setupEditableSliderValue(detectionDurationValueEl, "detection-duration");
-    setupEditableSliderValue(purpleDurationValueEl, "purple-duration");
-    setupEditableSliderValue(lineCooldownValueEl, "line-cooldown");
-    setupEditableSliderValue(detectionThresholdValueEl, "detection-threshold");
-    setupEditableSliderValue(maxDetectionsValueEl, "max-detections");
-    setupEditableSliderValue(contrastFactorValueEl, "contrast-factor");
-    setupEditableSliderValue(brightnessFactorValueEl, "brightness-factor");
-    setupEditableSliderValue(tickRateValueEl, "tick-rate");
-    setupEditableSliderValue(dotPersistenceValueEl, "dot-persistence");
-    setupEditableSliderValue(dotHistoryLengthValueEl, "dot-history-length");
-    setupEditableSliderValue(dotHistorySmoothingValueEl, "dot-history-smoothing");
-    setupEditableSliderValue(directionHistoryLengthValueEl, "direction-history-length");
-    setupEditableSliderValue(directionThresholdValueEl, "direction-threshold");
-    setupEditableSliderValue(rotationValueEl, "rotation");
+    // Make all slider values editable by clicking
+    function makeValueEditable(valueEl, input, updateFn) {
+      if (!valueEl || !input) return;
+      
+      valueEl.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const currentText = valueEl.textContent.replace(/[^\d.-]/g, "");
+        const inputEl = document.createElement("input");
+        inputEl.type = "text";
+        inputEl.value = currentText;
+        inputEl.style.width = "60px";
+        inputEl.style.background = "rgba(50, 50, 50, 0.95)";
+        inputEl.style.border = "1px solid #0f0";
+        inputEl.style.color = "#fff";
+        inputEl.style.padding = "2px 4px";
+        inputEl.style.borderRadius = "3px";
+        inputEl.style.fontFamily = "inherit";
+        inputEl.style.fontSize = "inherit";
+        
+        const finish = () => {
+          const newVal = parseFloat(inputEl.value);
+          if (Number.isFinite(newVal)) {
+            input.value = newVal;
+            input.dispatchEvent(new Event("input"));
+          }
+          valueEl.style.display = "";
+          if (inputEl.parentNode) inputEl.parentNode.removeChild(inputEl);
+        };
+        
+        inputEl.addEventListener("blur", finish);
+        inputEl.addEventListener("keydown", (evt) => {
+          if (evt.key === "Enter") {
+            finish();
+          } else if (evt.key === "Escape") {
+            valueEl.style.display = "";
+            if (inputEl.parentNode) inputEl.parentNode.removeChild(inputEl);
+          }
+        });
+        
+        valueEl.style.display = "none";
+        valueEl.parentNode.insertBefore(inputEl, valueEl);
+        inputEl.focus();
+        inputEl.select();
+      });
+    }
+
+    makeValueEditable(purpleSizeValueEl, purpleSizeInput);
+    makeValueEditable(lineWidthValueEl, lineWidthInput);
+    makeValueEditable(dotSizeValueEl, dotSizeInput);
+    makeValueEditable(squareSizeValueEl, squareSizeInput);
+    makeValueEditable(detectionDurationValueEl, detectionDurationInput);
+    makeValueEditable(purpleDurationValueEl, purpleDurationInput);
+    makeValueEditable(lineCooldownValueEl, lineCooldownInput);
+    makeValueEditable(detectionThresholdValueEl, detectionThresholdInput);
+    makeValueEditable(maxDetectionsValueEl, maxDetectionsInput);
+    makeValueEditable(contrastFactorValueEl, contrastFactorInput);
+    makeValueEditable(brightnessFactorValueEl, brightnessFactorInput);
+    makeValueEditable(tickRateValueEl, tickRateInput);
+    makeValueEditable(dotPersistenceValueEl, dotPersistenceInput);
+    makeValueEditable(dotHistoryLengthValueEl, dotHistoryLengthInput);
+    makeValueEditable(dotHistorySmoothingValueEl, dotHistorySmoothingInput);
+    makeValueEditable(directionHistoryLengthValueEl, directionHistoryLengthInput);
+    makeValueEditable(directionThresholdValueEl, directionThresholdInput);
+    makeValueEditable(rotationValueEl, rotationInput);
 
     if (resetCounterBtn) {
       resetCounterBtn.addEventListener("click", () => {
