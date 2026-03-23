@@ -1144,7 +1144,7 @@
     };
 
     minusBtn.addEventListener("click", () => {
-      tool.crossings = Math.max(0, (tool.crossings || 0) - 1);
+      tool.crossings = (tool.crossings || 0) - 1;
       updateValue();
     });
 
