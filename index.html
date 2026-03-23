@@ -1701,36 +1701,39 @@
             }
           }
         }
-        
-        // Draw endpoint circles for this line if the active tool matches
-        const tool = lineTools.find((t) => t.id === toolId);
-        if (tool && activeToolId === toolId) {
-          const baseColor = tool.color;
-          
-          // Draw p1 endpoint
-          ctx.beginPath();
-          ctx.arc(p1.x, p1.y, endpointRadius, 0, Math.PI * 2);
-          ctx.fillStyle = hoveredEndpoint && hoveredEndpoint.segmentIndex === index && hoveredEndpoint.point === 'p1'
-            ? 'rgba(220, 120, 255, 0.9)'
-            : 'rgba(180, 80, 255, 0.7)';
-          ctx.fill();
-          ctx.lineWidth = 2 * dpr;
-          ctx.strokeStyle = baseColor;
-          ctx.stroke();
-          
-          // Draw p2 endpoint
-          ctx.beginPath();
-          ctx.arc(p2.x, p2.y, endpointRadius, 0, Math.PI * 2);
-          ctx.fillStyle = hoveredEndpoint && hoveredEndpoint.segmentIndex === index && hoveredEndpoint.point === 'p2'
-            ? 'rgba(220, 120, 255, 0.9)'
-            : 'rgba(180, 80, 255, 0.7)';
-          ctx.fill();
-          ctx.lineWidth = 2 * dpr;
-          ctx.strokeStyle = baseColor;
-          ctx.stroke();
-        }
       });
     }
+    
+    // Draw endpoint circles
+    lineSegments.forEach((segment, index) => {
+      const { p1, p2, toolId } = segment;
+      const tool = lineTools.find((t) => t.id === toolId);
+      if (!tool || activeToolId !== toolId) return;
+      
+      const baseColor = tool.color;
+      
+      // Draw p1 endpoint
+      ctx.beginPath();
+      ctx.arc(p1.x, p1.y, endpointRadius, 0, Math.PI * 2);
+      ctx.fillStyle = hoveredEndpoint && hoveredEndpoint.segmentIndex === index && hoveredEndpoint.point === 'p1'
+        ? 'rgba(220, 120, 255, 0.9)'
+        : 'rgba(180, 80, 255, 0.7)';
+      ctx.fill();
+      ctx.lineWidth = 2 * dpr;
+      ctx.strokeStyle = baseColor;
+      ctx.stroke();
+      
+      // Draw p2 endpoint
+      ctx.beginPath();
+      ctx.arc(p2.x, p2.y, endpointRadius, 0, Math.PI * 2);
+      ctx.fillStyle = hoveredEndpoint && hoveredEndpoint.segmentIndex === index && hoveredEndpoint.point === 'p2'
+        ? 'rgba(220, 120, 255, 0.9)'
+        : 'rgba(180, 80, 255, 0.7)';
+      ctx.fill();
+      ctx.lineWidth = 2 * dpr;
+      ctx.strokeStyle = baseColor;
+      ctx.stroke();
+    });
 
     // Draw placeholder for the first point when placing a new line
     if (lineToolActive && linePoints.length === 1) {
