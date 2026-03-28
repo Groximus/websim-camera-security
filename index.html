@@ -1161,7 +1161,15 @@
     const gctx = canvas.getContext("2d");
     gctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    const history = tool.history && tool.history.length ? tool.history : [{ time: Date.now(), value: tool.crossings || 0 }];
+    const history = tool.history && tool.history.length
+      ? tool.history
+      : [{ time: Date.now(), value: tool.crossings || 0 }];
+
+    // Find the first moment when the counter reaches at least 1
+    const firstNonZeroIdx = history.findIndex((p) => p.value >= 1);
+    const baseIdx = firstNonZeroIdx === -1 ? 0 : firstNonZeroIdx;
+    const baseTime = history[baseIdx].time;
+
     const marginLeft = 32;
     const marginRight = 8;
     const marginTop = 12;
@@ -1169,8 +1177,8 @@
     const plotWidth = canvas.width - marginLeft - marginRight;
     const plotHeight = canvas.height - marginTop - marginBottom;
 
-    const t0 = history[0].time;
-    const times = history.map((p) => (p.time - t0) / 1000);
+    // Time in seconds since the counter first reached >= 1
+    const times = history.map((p) => (p.time - baseTime) / 1000);
     const values = history.map((p) => p.value);
 
     const minTime = 0;
@@ -1183,6 +1191,14 @@
     const yFor = (v) =>
       marginTop +
       (1 - (v - minVal) / (maxVal - minVal || 1)) * plotHeight;
+
+    const baseDate = new Date(baseTime);
+    const endDate = new Date(history[history.length - 1].time);
+    const fmtTime = (d) => {
+      const h = d.getHours().toString().padStart(2, "0");
+      const m = d.getMinutes().toString().padStart(2, "0");
+      return `${h}:${m}`;
+    };
 
     gctx.save();
     gctx.strokeStyle = "rgba(255,255,255,0.2)";
@@ -1208,8 +1224,8 @@
     gctx.fillText(minVal.toString(), marginLeft - 4, yFor(minVal));
     gctx.textAlign = "center";
     gctx.textBaseline = "top";
-    gctx.fillText("0s", xFor(minTime), marginTop + plotHeight + 4);
-    gctx.fillText(`${Math.round(maxTime)}s`, xFor(maxTime), marginTop + plotHeight + 4);
+    gctx.fillText(fmtTime(baseDate), xFor(minTime), marginTop + plotHeight + 4);
+    gctx.fillText(fmtTime(endDate), xFor(maxTime), marginTop + plotHeight + 4);
 
     gctx.restore();
 
