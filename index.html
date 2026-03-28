@@ -1935,6 +1935,7 @@
 
     // Precompute line direction normals per tool (based on first segment) for side-aware counting
     const toolDirections = new Map();
+    const toolNormals = new Map(); // toolId -> { plusNormal, minusNormal }
     lineTools.forEach((tool) => {
       const seg = lineSegments.find((s) => s.toolId === tool.id);
       if (!seg) return;
@@ -1949,18 +1950,25 @@
       const nLeft = { x: -uy, y: ux };
       const nRight = { x: uy, y: -ux };
 
+      let plusNormal = null;
+      let minusNormal = null;
+
       if (tool.side === "any") {
         toolDirections.set(tool.id, { mode: "any", plus: null, minus: null });
       } else if (tool.side === "left") {
         toolDirections.set(tool.id, { mode: "left", plus: nLeft, minus: null });
+        plusNormal = nLeft;
       } else if (tool.side === "right") {
         toolDirections.set(tool.id, { mode: "right", plus: nRight, minus: null });
+        plusNormal = nRight;
       } else if (tool.side === "both") {
         toolDirections.set(tool.id, {
           mode: "both",
-          plus: nLeft, // use left normal, but treat both sides as positive in logic
+          plus: nLeft,
           minus: nRight
         });
+        plusNormal = nLeft;
+        minusNormal = nRight;
       } else if (tool.side === "inOutL") {
         // Left side is +1, right side is -1
         toolDirections.set(tool.id, {
@@ -1968,6 +1976,8 @@
           plus: nLeft,
           minus: nRight
         });
+        plusNormal = nLeft;
+        minusNormal = nRight;
       } else if (tool.side === "inOutR") {
         // Right side is +1, left side is -1
         toolDirections.set(tool.id, {
@@ -1975,7 +1985,11 @@
           plus: nRight,
           minus: nLeft
         });
+        plusNormal = nRight;
+        minusNormal = nLeft;
       }
+
+      toolNormals.set(tool.id, { plusNormal, minusNormal });
     });
 
     // Map of person movement direction vectors (normalized) by id
@@ -2129,23 +2143,45 @@
 
             // Require person's movement direction to match the configured side
             const dir = personDirections.get(id);
-            const normal = toolNormals.get(tool.id);
+            const normals = toolNormals.get(tool.id) || {};
             let directionMatches = false;
-            
+            let matchMinus = false;
+
             if (tool.side === "any") {
               // Any direction mode: always match
               directionMatches = true;
-            } else if (dir && normal) {
-              const dot = dir.x * normal.x + dir.y * normal.y;
+            } else if (dir && normals.plusNormal) {
               const rad = (directionThresholdDegrees * Math.PI) / 180;
               const cosThreshold = Math.cos(rad);
-              
-              if (tool.side === "both") {
-                // Both directions: accept strong alignment in either direction
-                directionMatches = Math.abs(dot) > cosThreshold;
-              } else {
-                // Left or Right: require strong positive alignment
-                directionMatches = dot > cosThreshold;
+
+              const dotPlus =
+                dir.x * normals.plusNormal.x + dir.y * normals.plusNormal.y;
+              let dotMinus = null;
+              if (normals.minusNormal) {
+                dotMinus =
+                  dir.x * normals.minusNormal.x +
+                  dir.y * normals.minusNormal.y;
+              }
+
+              if (tool.side === "left" || tool.side === "right") {
+                // Single side: require strong alignment with plus normal
+                directionMatches = dotPlus > cosThreshold;
+              } else if (tool.side === "both") {
+                // Both directions count as positive
+                if (Math.abs(dotPlus) > cosThreshold) {
+                  directionMatches = true;
+                } else if (dotMinus !== null && Math.abs(dotMinus) > cosThreshold) {
+                  directionMatches = true;
+                }
+              } else if (tool.side === "inOutL" || tool.side === "inOutR") {
+                // In/Out modes: plus side is +1, minus side is -1
+                if (dotPlus > cosThreshold) {
+                  directionMatches = true;
+                  matchMinus = false;
+                } else if (dotMinus !== null && dotMinus > cosThreshold) {
+                  directionMatches = true;
+                  matchMinus = true;
+                }
               }
             }
 
