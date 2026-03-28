@@ -1159,7 +1159,6 @@
     const canvas = document.getElementById("tool-graph-canvas");
     if (!canvas) return;
     const gctx = canvas.getContext("2d");
-    gctx.clearRect(0, 0, canvas.width, canvas.height);
 
     const history = tool.history && tool.history.length
       ? tool.history
@@ -1194,63 +1193,179 @@
 
     const baseDate = new Date(baseTime);
     const endDate = new Date(history[history.length - 1].time);
-    const fmtTime = (d) => {
+    const fmtTimeShort = (d) => {
       const h = d.getHours().toString().padStart(2, "0");
       const m = d.getMinutes().toString().padStart(2, "0");
       return `${h}:${m}`;
     };
+    const fmtTimeFull = (d) => {
+      const h = d.getHours().toString().padStart(2, "0");
+      const m = d.getMinutes().toString().padStart(2, "0");
+      const s = d.getSeconds().toString().padStart(2, "0");
+      return `${h}:${m}:${s}`;
+    };
 
-    gctx.save();
-    gctx.strokeStyle = "rgba(255,255,255,0.2)";
-    gctx.lineWidth = 1;
+    // Precompute pixel positions for points so we can reuse for hover detection
+    const pointPixels = history.map((p, idx) => ({
+      x: xFor(times[idx]),
+      y: yFor(values[idx]),
+      time: p.time,
+      value: p.value
+    }));
 
-    // X-axis
-    gctx.beginPath();
-    gctx.moveTo(marginLeft, marginTop + plotHeight);
-    gctx.lineTo(marginLeft + plotWidth, marginTop + plotHeight);
-    gctx.stroke();
+    let hoverIndex = null;
 
-    // Y-axis
-    gctx.beginPath();
-    gctx.moveTo(marginLeft, marginTop);
-    gctx.lineTo(marginLeft, marginTop + plotHeight);
-    gctx.stroke();
+    function drawGraph() {
+      gctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    gctx.fillStyle = "rgba(255,255,255,0.5)";
-    gctx.font = "10px system-ui, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif";
-    gctx.textAlign = "right";
-    gctx.textBaseline = "middle";
-    gctx.fillText(maxVal.toString(), marginLeft - 4, yFor(maxVal));
-    gctx.fillText(minVal.toString(), marginLeft - 4, yFor(minVal));
-    gctx.textAlign = "center";
-    gctx.textBaseline = "top";
-    gctx.fillText(fmtTime(baseDate), xFor(minTime), marginTop + plotHeight + 4);
-    gctx.fillText(fmtTime(endDate), xFor(maxTime), marginTop + plotHeight + 4);
+      gctx.save();
+      gctx.strokeStyle = "rgba(255,255,255,0.2)";
+      gctx.lineWidth = 1;
 
-    gctx.restore();
-
-    gctx.beginPath();
-    history.forEach((p, idx) => {
-      const x = xFor(times[idx]);
-      const y = yFor(values[idx]);
-      if (idx === 0) {
-        gctx.moveTo(x, y);
-      } else {
-        gctx.lineTo(x, y);
-      }
-    });
-    gctx.strokeStyle = tool.color || "#00B4FF";
-    gctx.lineWidth = 2;
-    gctx.stroke();
-
-    history.forEach((p, idx) => {
-      const x = xFor(times[idx]);
-      const y = yFor(values[idx]);
+      // X-axis
       gctx.beginPath();
-      gctx.arc(x, y, 3, 0, Math.PI * 2);
-      gctx.fillStyle = "#fff";
-      gctx.fill();
-    });
+      gctx.moveTo(marginLeft, marginTop + plotHeight);
+      gctx.lineTo(marginLeft + plotWidth, marginTop + plotHeight);
+      gctx.stroke();
+
+      // Y-axis
+      gctx.beginPath();
+      gctx.moveTo(marginLeft, marginTop);
+      gctx.lineTo(marginLeft, marginTop + plotHeight);
+      gctx.stroke();
+
+      gctx.fillStyle = "rgba(255,255,255,0.5)";
+      gctx.font = "10px system-ui, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif";
+      gctx.textAlign = "right";
+      gctx.textBaseline = "middle";
+      gctx.fillText(maxVal.toString(), marginLeft - 4, yFor(maxVal));
+      gctx.fillText(minVal.toString(), marginLeft - 4, yFor(minVal));
+      gctx.textAlign = "center";
+      gctx.textBaseline = "top";
+      gctx.fillText(fmtTimeShort(baseDate), xFor(minTime), marginTop + plotHeight + 4);
+      gctx.fillText(fmtTimeShort(endDate), xFor(maxTime), marginTop + plotHeight + 4);
+
+      gctx.restore();
+
+      // Line
+      gctx.beginPath();
+      pointPixels.forEach((pt, idx) => {
+        if (idx === 0) {
+          gctx.moveTo(pt.x, pt.y);
+        } else {
+          gctx.lineTo(pt.x, pt.y);
+        }
+      });
+      gctx.strokeStyle = tool.color || "#00B4FF";
+      gctx.lineWidth = 2;
+      gctx.stroke();
+
+      // Points
+      pointPixels.forEach((pt, idx) => {
+        gctx.beginPath();
+        gctx.arc(pt.x, pt.y, idx === hoverIndex ? 4 : 3, 0, Math.PI * 2);
+        gctx.fillStyle = idx === hoverIndex ? "#ffeb3b" : "#fff";
+        gctx.fill();
+      });
+
+      // Tooltip for hovered point
+      if (hoverIndex !== null) {
+        const pt = pointPixels[hoverIndex];
+        const date = new Date(pt.time);
+        const text1 = `Count: ${pt.value}`;
+        const text2 = fmtTimeFull(date);
+
+        gctx.save();
+        gctx.font = "11px system-ui, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif";
+        gctx.textBaseline = "top";
+        const paddingX = 6;
+        const paddingY = 4;
+        const lineHeight = 13;
+
+        const w1 = gctx.measureText(text1).width;
+        const w2 = gctx.measureText(text2).width;
+        const boxWidth = Math.max(w1, w2) + paddingX * 2;
+        const boxHeight = lineHeight * 2 + paddingY * 2;
+
+        let boxX = pt.x + 8;
+        let boxY = pt.y - boxHeight - 8;
+
+        if (boxX + boxWidth > canvas.width - 4) {
+          boxX = pt.x - boxWidth - 8;
+        }
+        if (boxY < 4) {
+          boxY = pt.y + 8;
+        }
+
+        gctx.beginPath();
+        const r = 4;
+        gctx.moveTo(boxX + r, boxY);
+        gctx.lineTo(boxX + boxWidth - r, boxY);
+        gctx.quadraticCurveTo(boxX + boxWidth, boxY, boxX + boxWidth, boxY + r);
+        gctx.lineTo(boxX + boxWidth, boxY + boxHeight - r);
+        gctx.quadraticCurveTo(
+          boxX + boxWidth,
+          boxY + boxHeight,
+          boxX + boxWidth - r,
+          boxY + boxHeight
+        );
+        gctx.lineTo(boxX + r, boxY + boxHeight);
+        gctx.quadraticCurveTo(boxX, boxY + boxHeight, boxX, boxY + boxHeight - r);
+        gctx.lineTo(boxX, boxY + r);
+        gctx.quadraticCurveTo(boxX, boxY, boxX + r, boxY);
+        gctx.closePath();
+
+        gctx.fillStyle = "rgba(0,0,0,0.85)";
+        gctx.fill();
+        gctx.strokeStyle = "rgba(255,255,255,0.6)";
+        gctx.lineWidth = 1;
+        gctx.stroke();
+
+        gctx.fillStyle = "#fff";
+        gctx.textAlign = "left";
+        gctx.fillText(text1, boxX + paddingX, boxY + paddingY);
+        gctx.fillText(text2, boxX + paddingX, boxY + paddingY + lineHeight);
+
+        gctx.restore();
+      }
+    }
+
+    drawGraph();
+
+    // Hover handling
+    canvas.onmousemove = (evt) => {
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = canvas.width / rect.width;
+      const scaleY = canvas.height / rect.height;
+      const x = (evt.clientX - rect.left) * scaleX;
+      const y = (evt.clientY - rect.top) * scaleY;
+
+      let nearestIndex = null;
+      let nearestDist = Infinity;
+      const hitRadius = 8;
+
+      pointPixels.forEach((pt, idx) => {
+        const dx = x - pt.x;
+        const dy = y - pt.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < hitRadius && dist < nearestDist) {
+          nearestDist = dist;
+          nearestIndex = idx;
+        }
+      });
+
+      if (nearestIndex !== hoverIndex) {
+        hoverIndex = nearestIndex;
+        drawGraph();
+      }
+    };
+
+    canvas.onmouseleave = () => {
+      if (hoverIndex !== null) {
+        hoverIndex = null;
+        drawGraph();
+      }
+    };
   }
 
   function createLineSideControl(tool) {
