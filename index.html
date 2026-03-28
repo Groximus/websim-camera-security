@@ -574,7 +574,7 @@
   let currentSource = "camera"; // "camera" or "youtube"
 
   // Line tools and line placement
-  const lineTools = []; // { id, color, name, crossings, personsOnLine, lastCountTimeById, lastCountInfoById, side }
+  const lineTools = []; // { id, color, name, crossings, personsOnLine, lastCountTimeById, lastCountInfoById, side, history }
   let activeToolId = 1;
   let lineToolActive = false;
   let eraseToolActive = false;
@@ -586,6 +586,7 @@
   const toolButtons = new Map();
   const lineSideControls = new Map();
   const manualCountControls = new Map();
+  let activeGraphToolId = null;
   const toolColors = [
     "#00B4FF",
     "#FFB400",
@@ -1011,6 +1012,231 @@
     });
   }
 
+  function recordToolHistory(tool) {
+    if (!tool) return;
+    if (!tool.history) tool.history = [];
+    tool.history.push({ time: Date.now(), value: tool.crossings || 0 });
+  }
+
+  function deleteLineToolById(toolId) {
+    if (lineTools.length <= 1) {
+      return; // always keep at least one line tool
+    }
+
+    const index = lineTools.findIndex((t) => t.id === toolId);
+    if (index === -1) return;
+
+    const removed = lineTools.splice(index, 1)[0];
+
+    // Remove all segments belonging to this tool
+    lineSegments = lineSegments.filter((seg) => seg.toolId !== removed.id);
+    hoveredLine.index = -1;
+    hoveredLine.toolId = null;
+
+    // Remove its button
+    const btn = toolButtons.get(removed.id);
+    if (btn && btn.parentNode) {
+      btn.parentNode.removeChild(btn);
+    }
+    toolButtons.delete(removed.id);
+
+    // Remove its side control
+    const sideCtrl = lineSideControls.get(removed.id);
+    if (sideCtrl && sideCtrl.wrapper && sideCtrl.wrapper.parentNode) {
+      sideCtrl.wrapper.parentNode.removeChild(sideCtrl.wrapper);
+    }
+    lineSideControls.delete(removed.id);
+
+    // Remove its manual count control
+    const manualCtrl = manualCountControls.get(removed.id);
+    if (manualCtrl && manualCtrl.wrapper && manualCtrl.wrapper.parentNode) {
+      manualCtrl.wrapper.parentNode.removeChild(manualCtrl.wrapper);
+    }
+    manualCountControls.delete(removed.id);
+
+    // Close graph if it belongs to this tool
+    if (activeGraphToolId === removed.id) {
+      const existingModal = document.getElementById("tool-graph-modal");
+      if (existingModal && existingModal.parentNode) {
+        existingModal.parentNode.removeChild(existingModal);
+      }
+      activeGraphToolId = null;
+    }
+
+    // Switch active tool to the last remaining
+    const lastTool = lineTools[lineTools.length - 1];
+    setActiveTool(lastTool.id);
+    lineToolActive = false;
+    if (lineToolBtn) lineToolBtn.classList.remove("active");
+    overlay.style.cursor = "default";
+    renderCounters();
+  }
+
+  function showToolGraph(tool) {
+    activeGraphToolId = tool.id;
+    let modal = document.getElementById("tool-graph-modal");
+    if (!modal) {
+      modal = document.createElement("div");
+      modal.id = "tool-graph-modal";
+      modal.style.position = "fixed";
+      modal.style.inset = "0";
+      modal.style.background = "rgba(0,0,0,0.6)";
+      modal.style.display = "flex";
+      modal.style.alignItems = "center";
+      modal.style.justifyContent = "center";
+      modal.style.zIndex = "20";
+
+      const panel = document.createElement("div");
+      panel.style.background = "#111";
+      panel.style.borderRadius = "8px";
+      panel.style.padding = "8px";
+      panel.style.width = "90%";
+      panel.style.maxWidth = "420px";
+      panel.style.boxShadow = "0 6px 18px rgba(0,0,0,0.6)";
+      panel.style.display = "flex";
+      panel.style.flexDirection = "column";
+      panel.style.gap = "6px";
+
+      const header = document.createElement("div");
+      header.style.display = "flex";
+      header.style.alignItems = "center";
+      header.style.justifyContent = "space-between";
+      header.style.fontSize = "13px";
+      header.style.color = "#fff";
+
+      const title = document.createElement("div");
+      title.id = "tool-graph-title";
+      title.textContent = "Line counter";
+
+      const closeBtn = document.createElement("button");
+      closeBtn.textContent = "✕";
+      closeBtn.type = "button";
+      closeBtn.style.border = "none";
+      closeBtn.style.background = "transparent";
+      closeBtn.style.color = "#fff";
+      closeBtn.style.fontSize = "16px";
+      closeBtn.style.cursor = "pointer";
+      closeBtn.style.padding = "2px 4px";
+
+      closeBtn.addEventListener("click", () => {
+        if (modal.parentNode) modal.parentNode.removeChild(modal);
+        activeGraphToolId = null;
+      });
+
+      header.appendChild(title);
+      header.appendChild(closeBtn);
+
+      const canvas = document.createElement("canvas");
+      canvas.id = "tool-graph-canvas";
+      canvas.width = 380;
+      canvas.height = 180;
+      canvas.style.width = "100%";
+      canvas.style.height = "180px";
+
+      panel.appendChild(header);
+      panel.appendChild(canvas);
+      modal.appendChild(panel);
+
+      modal.addEventListener("click", (e) => {
+        if (e.target === modal) {
+          if (modal.parentNode) modal.parentNode.removeChild(modal);
+          activeGraphToolId = null;
+        }
+      });
+
+      document.body.appendChild(modal);
+    } else {
+      if (!modal.parentNode) {
+        document.body.appendChild(modal);
+      }
+    }
+
+    const titleEl = document.getElementById("tool-graph-title");
+    if (titleEl) {
+      titleEl.textContent = `${tool.name || `Line ${tool.id}`} counter`;
+    }
+
+    const canvas = document.getElementById("tool-graph-canvas");
+    if (!canvas) return;
+    const gctx = canvas.getContext("2d");
+    gctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const history = tool.history && tool.history.length ? tool.history : [{ time: Date.now(), value: tool.crossings || 0 }];
+    const marginLeft = 32;
+    const marginRight = 8;
+    const marginTop = 12;
+    const marginBottom = 20;
+    const plotWidth = canvas.width - marginLeft - marginRight;
+    const plotHeight = canvas.height - marginTop - marginBottom;
+
+    const t0 = history[0].time;
+    const times = history.map((p) => (p.time - t0) / 1000);
+    const values = history.map((p) => p.value);
+
+    const minTime = 0;
+    const maxTime = Math.max(5, Math.max(...times));
+    const minVal = Math.min(0, Math.min(...values));
+    const maxVal = Math.max(1, Math.max(...values));
+
+    const xFor = (t) =>
+      marginLeft + ((t - minTime) / (maxTime - minTime || 1)) * plotWidth;
+    const yFor = (v) =>
+      marginTop +
+      (1 - (v - minVal) / (maxVal - minVal || 1)) * plotHeight;
+
+    gctx.save();
+    gctx.strokeStyle = "rgba(255,255,255,0.2)";
+    gctx.lineWidth = 1;
+
+    // X-axis
+    gctx.beginPath();
+    gctx.moveTo(marginLeft, marginTop + plotHeight);
+    gctx.lineTo(marginLeft + plotWidth, marginTop + plotHeight);
+    gctx.stroke();
+
+    // Y-axis
+    gctx.beginPath();
+    gctx.moveTo(marginLeft, marginTop);
+    gctx.lineTo(marginLeft, marginTop + plotHeight);
+    gctx.stroke();
+
+    gctx.fillStyle = "rgba(255,255,255,0.5)";
+    gctx.font = "10px system-ui, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif";
+    gctx.textAlign = "right";
+    gctx.textBaseline = "middle";
+    gctx.fillText(maxVal.toString(), marginLeft - 4, yFor(maxVal));
+    gctx.fillText(minVal.toString(), marginLeft - 4, yFor(minVal));
+    gctx.textAlign = "center";
+    gctx.textBaseline = "top";
+    gctx.fillText("0s", xFor(minTime), marginTop + plotHeight + 4);
+    gctx.fillText(`${Math.round(maxTime)}s`, xFor(maxTime), marginTop + plotHeight + 4);
+
+    gctx.restore();
+
+    gctx.beginPath();
+    history.forEach((p, idx) => {
+      const x = xFor(times[idx]);
+      const y = yFor(values[idx]);
+      if (idx === 0) {
+        gctx.moveTo(x, y);
+      } else {
+        gctx.lineTo(x, y);
+      }
+    });
+    gctx.strokeStyle = tool.color || "#00B4FF";
+    gctx.lineWidth = 2;
+    gctx.stroke();
+
+    history.forEach((p, idx) => {
+      const x = xFor(times[idx]);
+      const y = yFor(values[idx]);
+      gctx.beginPath();
+      gctx.arc(x, y, 3, 0, Math.PI * 2);
+      gctx.fillStyle = "#fff";
+      gctx.fill();
+    });
+  }
+
   function createLineSideControl(tool) {
     const container = document.getElementById("line-side-controls");
     if (!container) return;
@@ -1036,6 +1262,26 @@
       if (!trimmed) return;
       tool.name = trimmed;
       updateToolNameDisplay(tool);
+    });
+
+    const graphBtn = document.createElement("button");
+    graphBtn.type = "button";
+    graphBtn.className = "line-side-toggle-btn";
+    graphBtn.textContent = "📈";
+    graphBtn.title = "Show counter history";
+
+    graphBtn.addEventListener("click", () => {
+      showToolGraph(tool);
+    });
+
+    const deleteBtn = document.createElement("button");
+    deleteBtn.type = "button";
+    deleteBtn.className = "line-side-toggle-btn";
+    deleteBtn.textContent = "✕";
+    deleteBtn.title = "Delete this line tool";
+
+    deleteBtn.addEventListener("click", () => {
+      deleteLineToolById(tool.id);
     });
 
     const leftBtn = document.createElement("button");
@@ -1124,6 +1370,8 @@
     updateActive();
     wrapper.appendChild(label);
     wrapper.appendChild(editBtn);
+    wrapper.appendChild(graphBtn);
+    wrapper.appendChild(deleteBtn);
     wrapper.appendChild(leftBtn);
     wrapper.appendChild(rightBtn);
     wrapper.appendChild(bothBtn);
@@ -1162,6 +1410,7 @@
 
     const updateValue = () => {
       valueEl.textContent = String(tool.crossings);
+      recordToolHistory(tool);
       renderCounters();
     };
 
@@ -2208,6 +2457,7 @@
               const deltaCount = matchMinus ? -1 : 1;
               tool.crossings += deltaCount;
               tool.lastCountTimeById.set(id, now);
+              recordToolHistory(tool);
 
               const areaSize = radius * detectionSquareMultiplier;
               const minMove = radius * 2;
@@ -2337,8 +2587,10 @@
       personsOnLine: new Set(),
       lastCountTimeById: new Map(),
       lastCountInfoById: new Map(),
-      side: "left"
+      side: "left",
+      history: []
     };
+    recordToolHistory(firstTool);
     lineTools.push(firstTool);
     createToolButton(firstTool);
     createLineSideControl(firstTool);
@@ -2358,8 +2610,10 @@
           personsOnLine: new Set(),
           lastCountTimeById: new Map(),
           lastCountInfoById: new Map(),
-          side: "left"
+          side: "left",
+          history: []
         };
+        recordToolHistory(tool);
         lineTools.push(tool);
         createToolButton(tool);
         createLineSideControl(tool);
@@ -2374,43 +2628,9 @@
 
     if (deleteLineToolBtn) {
       deleteLineToolBtn.addEventListener("click", () => {
-        if (lineTools.length <= 1) {
-          return; // always keep at least one line tool
-        }
-        const removed = lineTools.pop();
-        // Remove all segments belonging to this tool
-        lineSegments = lineSegments.filter((seg) => seg.toolId !== removed.id);
-        hoveredLine.index = -1;
-        hoveredLine.toolId = null;
-
-        // Remove its button
-        const btn = toolButtons.get(removed.id);
-        if (btn && btn.parentNode) {
-          btn.parentNode.removeChild(btn);
-        }
-        toolButtons.delete(removed.id);
-
-        // Remove its side control
-        const sideCtrl = lineSideControls.get(removed.id);
-        if (sideCtrl && sideCtrl.wrapper && sideCtrl.wrapper.parentNode) {
-          sideCtrl.wrapper.parentNode.removeChild(sideCtrl.wrapper);
-        }
-        lineSideControls.delete(removed.id);
-
-        // Remove its manual count control
-        const manualCtrl = manualCountControls.get(removed.id);
-        if (manualCtrl && manualCtrl.wrapper && manualCtrl.wrapper.parentNode) {
-          manualCtrl.wrapper.parentNode.removeChild(manualCtrl.wrapper);
-        }
-        manualCountControls.delete(removed.id);
-
-        // Switch active tool to the last remaining
         const lastTool = lineTools[lineTools.length - 1];
-        setActiveTool(lastTool.id);
-        lineToolActive = false;
-        if (lineToolBtn) lineToolBtn.classList.remove("active");
-        overlay.style.cursor = "default";
-        renderCounters();
+        if (!lastTool) return;
+        deleteLineToolById(lastTool.id);
       });
     }
   }
@@ -2876,6 +3096,7 @@
           tool.personsOnLine.clear();
           tool.lastCountTimeById.clear();
           tool.lastCountInfoById.clear();
+          recordToolHistory(tool);
         });
         renderCounters();
       });
